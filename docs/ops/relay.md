@@ -61,6 +61,22 @@ responses carry `Cache-Control: no-store`.
 
 ## When it doesn't work
 
+When a phone's relay stops short of playing, Speakers in the dashboard says where, under
+"Phones streaming at once", until a phone plays again, and the server log has the same line as
+a warning (`a phone's relay did not play`, with its `stage`):
+
+- `connect`: Music Assistant's Sendspin server turned the relay player away. The Sendspin
+  provider's lines in Music Assistant's log say why.
+- `join`: Music Assistant did not list the phone's player within ten seconds.
+- `play`: Music Assistant refused the play. The message is Music Assistant's own: a service
+  signed out, a song it can't find, or no Widevine files for Apple Music.
+- `audio`: Music Assistant took the play and sent no audio for 30 seconds. Look in its log for
+  the queue of the phone's player (named after the phone) at that time: "Skipping unplayable
+  item", a service's rate limiter, or a stream that started and was cleared straight away.
+
+Every command Music Assistant refuses is logged as a warning (`Music Assistant refused a
+command`) with the command and Music Assistant's error.
+
 | Symptom | Likely cause |
 |---|---|
 | Phones can't play services; the dashboard says the relay is unsupported | Music Assistant older than 2.10, or its Sendspin provider is disabled |

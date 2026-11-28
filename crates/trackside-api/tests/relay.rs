@@ -109,6 +109,7 @@ async fn start(
         first_segment_wait: Duration::from_millis(500),
         segment_wait: Duration::from_millis(300),
         player_wait: Duration::from_secs(5),
+        audio_wait: Duration::from_secs(30),
     };
     edit(&mut config, &mut relay);
     let config = Arc::new(config);
@@ -1325,6 +1326,107 @@ async fn a_tier_change_while_playing_starts_a_new_generation() -> TestResult {
         )
         .await?;
     assert_eq!(status, 404, "only the owning device changes the tier");
+    rig.server.assistant.shutdown().await;
+    Ok(())
+}
+
+/// A Spotify track's ref, as the catalog gives it.
+fn spotify_track() -> Result<String, Error> {
+    Ok(trackside_core::catalog_ref::CatalogRef::new(
+        trackside_core::catalog_ref::RefKind::Track,
+        "spotify",
+        "0Wqd",
+        Some(SPOTIFY),
+    )
+    .encode()
+    .ok_or("ref")?)
+}
+
+/// The relay's last failure on the dashboard, once there is one.
+async fn last_failure(rig: &Rig) -> Result<Value, Error> {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let (_, status) = rig
+            .server
+            .admin(&rig.cookie, reqwest::Method::GET, "/music-assistant", None)
+            .await?;
+        let failure = &status["relays"]["last_failure"];
+        if !failure.is_null() {
+            return Ok(failure.clone());
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{status}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+async fn open_playing(rig: &Rig, key: &str) -> Result<Value, Error> {
+    let (status, session) = rig
+        .server
+        .call(
+            key,
+            reqwest::Method::POST,
+            "/relay/sessions",
+            Some(json!({"tier": "lossless", "play": {"items": [{"ref": spotify_track()?}]}})),
+        )
+        .await?;
+    assert_eq!(status, 201, "{session}");
+    Ok(session)
+}
+
+#[tokio::test]
+async fn the_dashboard_says_music_assistant_refused_a_relay_play() -> TestResult {
+    let mut rig = rig(|_, _| {}).await?;
+    let key = rig.server.device_key("luke", "iphone").await?;
+    rig.fake.with(|m| {
+        m.failures.insert(
+            String::from("player_queues/play_media"),
+            (999, String::from("Widevine CDM files are not available.")),
+        );
+    });
+    open_playing(&rig, &key).await?;
+    let _conn = join(&mut rig).await;
+    let failure = last_failure(&rig).await?;
+    assert_eq!(failure["stage"], "play");
+    assert!(
+        failure["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("Widevine CDM files are not available.")),
+        "{failure}"
+    );
+    assert!(failure["at"].is_string());
+    rig.server.assistant.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_dashboard_says_music_assistant_sent_a_relay_no_audio_until_one_plays() -> TestResult {
+    let mut rig = rig(|_, tuning| tuning.audio_wait = Duration::from_millis(300)).await?;
+    let key = rig.server.device_key("luke", "iphone").await?;
+    let session = open_playing(&rig, &key).await?;
+    let mut conn = join(&mut rig).await;
+    rig.fake.wait_for("player_queues/play_media", 1).await;
+    let failure = last_failure(&rig).await?;
+    assert_eq!(failure["stage"], "audio");
+
+    play_tone(&mut conn).await;
+    let id = session["id"].as_str().ok_or("id")?;
+    rig.server
+        .until(&key, &format!("/relay/sessions/{id}"), |_, b| {
+            b["state"] == "playing"
+        })
+        .await?;
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let (_, status) = rig
+            .server
+            .admin(&rig.cookie, reqwest::Method::GET, "/music-assistant", None)
+            .await?;
+        if status["relays"].get("last_failure").is_none() {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "{status}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
     rig.server.assistant.shutdown().await;
     Ok(())
 }

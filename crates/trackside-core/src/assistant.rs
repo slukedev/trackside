@@ -612,6 +612,8 @@ pub struct AssistantStatus {
     pub lan_url: Option<LanUrl>,
     pub relays_active: u32,
     pub relays_max: u32,
+    /// Why the relay last failed to play on a phone, for the admin to act on.
+    pub relay_failure: Option<RelayFailure>,
     pub server: Option<ServerFacts>,
     pub services: Option<u32>,
     pub speakers: Option<u32>,
@@ -623,6 +625,17 @@ pub struct AssistantStatus {
     pub ui_url: Option<String>,
     pub url: Option<String>,
     pub user: Option<AssistantUser>,
+}
+
+/// Where a phone's relay last stopped short of playing, and Music Assistant's own words for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayFailure {
+    pub at: Millis,
+    /// `connect` (its Sendspin player never joined), `join` (Music Assistant did not list the
+    /// player in time), `play` (Music Assistant refused the play) or `audio` (it took the play
+    /// and sent no audio).
+    pub stage: &'static str,
+    pub message: String,
 }
 
 /// `PATCH /admin/music-assistant`. The outer `Option` is "leave as it is"; an inner `None`
@@ -837,6 +850,7 @@ fn not_set_up_status() -> AssistantStatus {
         lan_url: None,
         relays_active: 0,
         relays_max: 0,
+        relay_failure: None,
         server: None,
         services: None,
         speakers: None,

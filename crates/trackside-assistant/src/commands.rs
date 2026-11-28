@@ -24,6 +24,8 @@ use trackside_core::{
 };
 use trackside_mass::{Client, ErrorCode, RequestError};
 
+use trackside_relay::SessionState;
+
 use crate::{Inner, Pending, lock};
 
 /// Volume and seek are sent at most this often per speaker; the latest value wins.
@@ -74,6 +76,8 @@ fn call(command: &'static str, args: Value) -> Call {
 /// how often it asks again meanwhile.
 const TAKEOVER_TRIES: u32 = 4;
 const TAKEOVER_PAUSE: Duration = Duration::from_millis(400);
+/// How often a relay's first audio is looked for after a play.
+const AUDIO_CHECK: Duration = Duration::from_millis(500);
 
 /// What Music Assistant knows the speaker by.
 #[derive(Clone, Debug)]
@@ -525,10 +529,25 @@ impl Inner {
                 let timeout = settle.min(self.tuning.command_timeout.max(Duration::from_secs(1)));
                 let player_wait = self.relay.tuning().player_wait;
                 let user = caller.user;
+                let relay_player =
+                    Some(target.player.clone()).filter(|player| me.relay.is_relay_player(player));
+                // A play that starts the relay, not one held paused for a hand-over.
+                let starts_relay = relay_player.is_some()
+                    && calls.iter().any(|c| c.play.is_some())
+                    && calls
+                        .last()
+                        .is_none_or(|c| c.command != "player_queues/pause");
                 self.tasks.spawn(async move {
                     let deadline = tokio::time::Instant::now() + player_wait;
                     for player in &joining {
                         if !me.wait_for_player(player, deadline).await {
+                            if me.relay.is_relay_player(player) {
+                                me.relay.note_failure(
+                                    me.now(),
+                                    "join",
+                                    String::from("Music Assistant did not list the phone's relay player in time."),
+                                );
+                            }
                             me.finish(
                                 &command,
                                 Err(CommandFailure::new(
@@ -539,8 +558,13 @@ impl Inner {
                             return;
                         }
                     }
+                    let before = relay_player.as_deref().and_then(|p| me.relay.generation_of(p));
                     let outcome = me.run_calls(&client, &calls, timeout, user).await;
+                    let played = outcome.is_ok();
                     me.finish(&command, outcome);
+                    if let (true, true, Some(player)) = (played, starts_relay, relay_player) {
+                        me.watch_first_audio(&player, before.map_or(0, |(_, g)| g)).await;
+                    }
                 });
             }
         }
@@ -775,7 +799,21 @@ impl Inner {
             .position(|&i| i >= request.start_index)
             .unwrap_or(0);
         let mut calls = Vec::new();
-        let option = request.mode.as_str();
+        // Albums and playlists expand in place, so an index past one is not known before
+        // Music Assistant expands it; a start after one starts at the first item.
+        let indexable = kinds[..start].iter().all(|track| *track) && request.shuffle != Some(true);
+        let position_s = request.position_ms / 1000;
+        // `replace` starts playing the first item at once, so a start further in or part way
+        // through goes in without playing and is then started where it should: one start, not
+        // a start at the top that is moved straight away.
+        let starts_inside =
+            request.mode == PlayMode::Replace && indexable && (start > 0 || position_s > 0);
+        if starts_inside {
+            calls.push(call(
+                "player_queues/clear",
+                json!({"queue_id": target.queue, "skip_stop": true}),
+            ));
+        }
         if request.mode == PlayMode::Replace {
             if let Some(shuffle) = request.shuffle {
                 calls.push(call(
@@ -790,30 +828,38 @@ impl Inner {
                 ));
             }
         }
-        calls.push(Call {
-            play: Some(PlayCall {
-                radio: request.radio,
-                takeover: request.takeover,
-                service: first_service,
-            }),
-            ..call(
-                "player_queues/play_media",
-                json!({"queue_id": target.queue, "media": uris, "option": option,
-                       "radio_mode": request.radio}),
-            )
-        });
-        if request.mode == PlayMode::Replace {
-            // Albums and playlists expand in place, so an index past one is not known before
-            // Music Assistant expands it; a start after one starts at the first item.
-            let indexable =
-                kinds[..start].iter().all(|track| *track) && request.shuffle != Some(true);
-            let position_s = request.position_ms / 1000;
-            if start > 0 && indexable {
-                calls.push(call(
+        let play = PlayCall {
+            radio: request.radio,
+            takeover: request.takeover,
+            service: first_service,
+        };
+        let option = if starts_inside {
+            PlayMode::Add.as_str()
+        } else {
+            request.mode.as_str()
+        };
+        let media_call = call(
+            "player_queues/play_media",
+            json!({"queue_id": target.queue, "media": uris, "option": option,
+                   "radio_mode": request.radio}),
+        );
+        if starts_inside {
+            calls.push(media_call);
+            calls.push(Call {
+                play: Some(play),
+                ..call(
                     "player_queues/play_index",
                     json!({"queue_id": target.queue, "index": start, "seek_position": position_s}),
-                ));
-            } else if position_s > 0 && (start == 0 || indexable) {
+                )
+            });
+        } else {
+            calls.push(Call {
+                play: Some(play),
+                ..media_call
+            });
+        }
+        if request.mode == PlayMode::Replace {
+            if position_s > 0 && !starts_inside && start == 0 {
                 calls.push(call(
                     "players/cmd/seek",
                     json!({"player_id": target.leader, "position": position_s}),
@@ -931,7 +977,14 @@ impl Inner {
                 }
             }
             if let Err(error) = answer {
-                tracing::debug!(command = call.command, error = %error, "Music Assistant refused a command");
+                tracing::warn!(command = call.command, error = %error, "Music Assistant refused a command");
+                if call.play.is_some()
+                    && let Some(player) = call.args["queue_id"].as_str()
+                    && self.relay.is_relay_player(player)
+                {
+                    self.relay
+                        .note_failure(self.now(), "play", error.to_string());
+                }
                 return Err(match &call.play {
                     Some(play) => self.play_failure(&error, play, user),
                     None => failure(&error),
@@ -1022,13 +1075,48 @@ impl Inner {
         });
     }
 
+    /// Notes, for the dashboard, a play Music Assistant took that brought the relay on
+    /// `player` no new audio within the relay's wait: what the phone sees as nothing starting.
+    async fn watch_first_audio(&self, player: &str, generation_before: u32) {
+        let wait = self.relay.tuning().audio_wait;
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            match self.relay.generation_of(player) {
+                None => return,
+                Some((state, generation))
+                    if generation > generation_before || state == SessionState::Playing =>
+                {
+                    return;
+                }
+                Some(_) => {}
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(AUDIO_CHECK.min(wait)).await;
+        }
+        self.relay.note_failure(
+            self.now(),
+            "audio",
+            format!(
+                "Music Assistant took the play but sent the relay no audio in {} s. Its log says why.",
+                wait.as_secs()
+            ),
+        );
+    }
+
     /// Announces a command's outcome, once.
     pub(crate) fn finish(&self, command: &SpeakerCommandId, outcome: Result<(), CommandFailure>) {
         let Some(pending) = lock(&self.pending).remove(command) else {
             return;
         };
         if let Err(failure) = &outcome {
-            tracing::info!(code = failure.code, "a speaker command failed");
+            tracing::info!(
+                code = failure.code,
+                reason = failure.reason.unwrap_or_default(),
+                message = %failure.message,
+                "a speaker command failed"
+            );
         }
         self.events.publish(trackside_core::ServerEvent::Speaker(
             SpeakerEvent::Command {
@@ -1141,7 +1229,7 @@ async fn run(client: &Client, calls: &[Call], timeout: Duration) -> Result<(), C
             .call_raw(call.command, Some(call.args.clone()), timeout)
             .await
             .map_err(|e| {
-                tracing::debug!(command = call.command, error = %e, "Music Assistant refused a command");
+                tracing::warn!(command = call.command, error = %e, "Music Assistant refused a command");
                 failure(&e)
             })?;
     }

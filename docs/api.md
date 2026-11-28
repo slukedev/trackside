@@ -1876,6 +1876,12 @@ Before setup: `{"configured": false, "connection": {"state": "not_set_up"}, "ena
 - `lan_url`: where Music Assistant reaches Trackside, `source` `detected` (the first LAN address
   of `/server/urls`) or `configured`; `reachable` once Music Assistant reports Trackside's source
   as available; `warning` when the address is loopback while Music Assistant runs elsewhere.
+- `relays`: phones streaming now (`active`) and at most (`max`). `last_failure` `{"at",
+  "message", "stage"}` says why a phone's relay last stopped short of playing, until one plays:
+  `stage` `connect` (Music Assistant's Sendspin server turned the relay player away), `join`
+  (Music Assistant did not list the player in time), `play` (Music Assistant refused the play;
+  `message` is its own error) or `audio` (it took the play and sent no audio within 30 s; its
+  log says why). The same line goes to Trackside's log as a warning.
 - `custom_ca: true` when a certificate authority for `https` is set (`ca_pem`, or
   `music_assistant.ca_file` in the configuration). With it, only that CA is trusted for Music
   Assistant.

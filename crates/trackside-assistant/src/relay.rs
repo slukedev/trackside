@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
 use tokio::time::Instant;
-use trackside_core::assistant::{SpeakerEvent, SpeakerRelay};
+use trackside_core::assistant::{RelayFailure, SpeakerEvent, SpeakerRelay};
 use trackside_core::relay::{
     RelayBody, RelayCaller, RelayError, RelayFormat, RelayOpen, RelayOpened, RelayPart, RelayState,
     RelayTier, RelayView,
@@ -49,6 +49,9 @@ pub struct RelayTuning {
     /// A command for a phone that is still joining waits this long for Music Assistant to
     /// list its player.
     pub player_wait: Duration,
+    /// A play Music Assistant took has this long to bring the relay its first audio before
+    /// the dashboard says it sent none.
+    pub audio_wait: Duration,
 }
 
 impl Default for RelayTuning {
@@ -61,6 +64,7 @@ impl Default for RelayTuning {
             first_segment_wait: Duration::from_secs(8),
             segment_wait: Duration::from_secs(3),
             player_wait: Duration::from_secs(10),
+            audio_wait: Duration::from_secs(30),
         }
     }
 }
@@ -185,6 +189,8 @@ pub(crate) struct Relays {
     sessions: Mutex<HashMap<RelaySessionId, Meta>>,
     /// Every relay speaker seen this run and whose it is, so its events reach only them.
     owners: Mutex<HashMap<SpeakerId, UserKey>>,
+    /// Why a phone's relay last stopped short of playing.
+    failure: Mutex<Option<RelayFailure>>,
     ffmpeg: Option<PathBuf>,
     tuning: RelayTuning,
 }
@@ -206,6 +212,7 @@ impl Relays {
             manager: RwLock::new(None),
             sessions: Mutex::new(HashMap::new()),
             owners: Mutex::new(HashMap::new()),
+            failure: Mutex::new(None),
             ffmpeg,
             tuning,
         }
@@ -229,6 +236,38 @@ impl Relays {
     pub fn active(&self) -> u32 {
         self.manager()
             .map_or(0, |m| u32::try_from(m.active()).unwrap_or(u32::MAX))
+    }
+
+    pub fn failure(&self) -> Option<RelayFailure> {
+        lock(&self.failure).clone()
+    }
+
+    /// Keeps why a relay did not play, and logs it with Music Assistant's own words.
+    pub fn note_failure(&self, at: trackside_core::Millis, stage: &'static str, message: String) {
+        tracing::warn!(stage, %message, "a phone's relay did not play");
+        *lock(&self.failure) = Some(RelayFailure { at, stage, message });
+    }
+
+    /// A relay that played clears what went wrong before.
+    fn note_played(&self) {
+        lock(&self.failure).take();
+    }
+
+    /// The session and its generation now, of the live relay on Music Assistant's `player`.
+    pub(crate) fn generation_of(&self, player: &str) -> Option<(SessionState, u32)> {
+        lock(&self.sessions)
+            .values()
+            .find(|m| m.player == player && !m.session.is_ended())
+            .map(|m| {
+                let info = m.session.info();
+                (info.state, info.generation)
+            })
+    }
+
+    pub(crate) fn is_relay_player(&self, player: &str) -> bool {
+        lock(&self.sessions)
+            .values()
+            .any(|m| m.player == player && !m.session.is_ended())
     }
 
     pub fn owner_of(&self, speaker: &SpeakerId) -> Option<UserKey> {
@@ -571,6 +610,20 @@ impl Inner {
         let mut slot = None;
         loop {
             let info = changes.borrow_and_update().clone();
+            if info.state == SessionState::Playing {
+                self.relay.note_played();
+            }
+            if info.ended_reason == Some(EndReason::Failed) {
+                self.relay.note_failure(
+                    self.now(),
+                    "connect",
+                    info.detail.clone().unwrap_or_else(|| {
+                        String::from(
+                            "Music Assistant's Sendspin server turned the relay player away.",
+                        )
+                    }),
+                );
+            }
             if info.state == SessionState::Playing {
                 if slot.is_none() {
                     slot = self.auth.user_stream_slot(meta.user);

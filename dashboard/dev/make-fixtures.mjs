@@ -292,6 +292,11 @@ maState('config', {
   custom_ca: true, source: { token: 'config', url: 'config' }, url: 'https://music.home.arpa', ui_url: 'https://music.home.arpa', speakers: 5, services: 2,
   lan_url: { checked_at: '2026-11-14T09:30:00.000Z', reachable: false, source: 'configured', url: 'http://127.0.0.1:4747', warning: 'This address only works on the Trackside machine itself, and Music Assistant runs on another.' },
 });
+// A phone's relay that Music Assistant took a play for and sent no audio.
+maState('relay-failed', {
+  connection: { state: 'connected', since: '2026-11-14T08:00:00.000Z' }, server: maServer, user: maUser, speakers: 5, services: 2,
+  relays: { active: 1, max: 4, last_failure: { at: '2026-11-14T09:55:00.000Z', message: 'Music Assistant took the play but sent the relay no audio in 30 s. Its log says why.', stage: 'audio' } },
+});
 w('admin-music-assistant-unset', { configured: false, connection: { state: 'not_set_up' }, enabled: false, token_set: false });
 w('admin-music-assistant-test', { detail: 'Connected to Music Assistant 2.10.13 as trackside (admin).', elapsed_ms: 312, ok: true, players: 5, providers: 9, server: { compatible: true, name: 'Music Assistant', schema_version: 65, tested: true, version: '2.10.13' } });
 w('admin-music-assistant-test-failed', { detail: 'Music Assistant refused the token (error 23: Invalid or expired token).', elapsed_ms: 140, ok: false, server: { compatible: true, name: 'Music Assistant', schema_version: 128, tested: true, version: '2.11.0b11' } });

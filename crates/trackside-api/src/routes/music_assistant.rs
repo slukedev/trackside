@@ -25,7 +25,7 @@ use crate::wire::admin::{
     AssistantRelays, AssistantServer, AssistantSource, AssistantTestServer, AssistantUser,
     LastError, MusicAssistant, MusicAssistantPatch, MusicAssistantProviders,
     MusicAssistantRegistration, MusicAssistantTest, MusicAssistantTestRequest,
-    OverviewMusicAssistant, Problem, RegistrationKey, ServiceUser,
+    OverviewMusicAssistant, Problem, RegistrationKey, RelayFailure, ServiceUser,
 };
 
 pub(super) fn admin_routes() -> Router<ApiState> {
@@ -105,6 +105,11 @@ pub fn status_body(status: &AssistantStatus) -> MusicAssistant {
         }),
         relays: Some(AssistantRelays {
             active: status.relays_active,
+            last_failure: status.relay_failure.as_ref().map(|f| RelayFailure {
+                at: Time(f.at),
+                message: f.message.clone(),
+                stage: f.stage.to_owned(),
+            }),
             max: status.relays_max,
         }),
         server: status.server.as_ref().map(|s| AssistantServer {

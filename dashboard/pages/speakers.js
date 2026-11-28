@@ -24,6 +24,12 @@ const isAddress = (value) => {
 const NOT_ADDRESS = 'That is not an address. Write it as your browser shows it.';
 const RELAY_LIMITS = [1, 2, 3, 4, 6, 8];
 const TESTED_SCHEMA = 65;
+const RELAY_STAGES = {
+  connect: 'A phone could not join Music Assistant',
+  join: 'Music Assistant did not list a phone',
+  play: 'Music Assistant refused a phone\'s play',
+  audio: 'Music Assistant sent a phone no audio',
+};
 
 export async function render(ctx) {
   // All three are asked for at once; the providers can take longer, so they fill in later.
@@ -584,6 +590,12 @@ function optionsList(ctx, conn) {
       h('div.row-main', h('label.row-title', { for: id }, 'Phones streaming at once'),
         h('span.row-sub', `Streaming services reach phones through Trackside. ${conn.relays.active ? `${num(conn.relays.active)} playing now.` : 'None playing now.'}`)),
       h('div.control', limit)));
+    const failure = conn.relays.last_failure;
+    if (failure) {
+      rows.push(h('div.setting-row',
+        h('div.row-main', h('span.row-title', RELAY_STAGES[failure.stage] || 'A phone could not play'),
+          h('span.row-sub', `${failure.message} ${agoInline(failure.at)}.`))));
+    }
   }
   return h('div.list', rows);
 }

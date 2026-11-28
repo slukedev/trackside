@@ -1,7 +1,7 @@
 // Answers api.js calls from dev/fixtures when the page is opened with ?preview.
 // Variants: ?preview=member, noacq, nostats, fresh, setup, signedout, ratelimit, slow, error, reauth,
 // Music Assistant: ma-connecting, ma-auth-failed, ma-incompatible, ma-unreachable, ma-setup-required,
-// ma-disabled, ma-config (address and token set in the config file); and Trackside's registration in
+// ma-disabled, ma-config (address and token set in the config file), ma-relay-failed; and Trackside's registration in
 // it: needsadmin, reg-registering, reg-failed, reg-stale, reg-not-registered. A test or a saved
 // token "wrong" is refused; a test of an address with "nowhere" in it cannot connect. Connecting and
 // registering finish by themselves after a moment.
@@ -37,7 +37,7 @@ let maReadyAt = 0;
 let reg = null;
 let regReadyAt = 0;
 const PREVIEW_NOW = '2026-11-14T10:00:00.000Z';
-const MA_VARIANTS = ['ma-connecting', 'ma-auth-failed', 'ma-incompatible', 'ma-unreachable', 'ma-setup-required', 'ma-disabled', 'ma-config'];
+const MA_VARIANTS = ['ma-connecting', 'ma-auth-failed', 'ma-incompatible', 'ma-unreachable', 'ma-setup-required', 'ma-disabled', 'ma-config', 'ma-relay-failed'];
 const REG_VARIANTS = { needsadmin: 'needs-admin', 'reg-registering': 'registering', 'reg-failed': 'failed', 'reg-stale': 'stale', 'reg-not-registered': 'not-registered' };
 
 async function assistant(variant) {

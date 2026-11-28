@@ -790,6 +790,7 @@ impl Inner {
             lan_url: self.lan_url(),
             relays_active: self.relay.active(),
             relays_max: effective.relay_max_sessions,
+            relay_failure: self.relay.failure(),
             server: session.map(|s| {
                 let mut facts = Self::server_facts(&s.server);
                 facts.relay_supported = self.relay_supported();

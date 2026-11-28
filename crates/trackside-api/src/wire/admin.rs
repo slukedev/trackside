@@ -897,10 +897,22 @@ pub struct AssistantLanUrl {
     pub warning: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssistantRelays {
     pub active: u32,
+    /// Why a phone's relay last stopped short of playing, until one plays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_failure: Option<RelayFailure>,
     pub max: u32,
+}
+
+/// `{"at", "message", "stage"}`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayFailure {
+    pub at: Time,
+    pub message: String,
+    /// `connect`, `join`, `play` or `audio`.
+    pub stage: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

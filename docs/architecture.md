@@ -1628,9 +1628,14 @@ token or certificate authority, so no change needs a restart.
   expected state; the MA calls run in their own task with a timeout and the outcome is an event
   to the sender. Volume and seek are coalesced per speaker to one call per 100 ms with the latest
   value. A lost connection fails every pending command.
-- **Plays and their failures.** A `play` is one `player_queues/play_media` (with `radio_mode`
-  for a service radio, gated on the service's similar-tracks feature), then the start index or
-  seek, and for a held start a `player_queues/pause` right after. Its failure is told with a
+- **Plays and their failures.** A `play` starts Music Assistant's queue once. From the top it
+  is one `player_queues/play_media` (with `radio_mode` for a service radio, gated on the
+  service's similar-tracks feature), which starts the first item itself. Started further in or
+  part way through, the queue is cleared without stopping, the items go in with `add` (which
+  never starts anything) and `player_queues/play_index` starts the one asked for at its
+  position: `replace` followed by a jump would start the first item and restart at once, a
+  second stream the relay and the service both see. A held start adds a `player_queues/pause`
+  right after. Its failure is told with a
   reason taken only from Music Assistant's error code: `ProviderStreamHeld` (29) is
   `service_busy`, with the holding queue from the error's `data` mapped to its speaker when the
   sender may see it; sign-in and unplayable codes have theirs; a radio's other refusals are

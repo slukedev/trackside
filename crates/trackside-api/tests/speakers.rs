@@ -955,6 +955,86 @@ async fn commands_answer_with_the_expected_state_and_their_outcome_follows() -> 
 }
 
 #[tokio::test]
+async fn a_play_further_in_starts_once() -> TestResult {
+    let (server, fake, cookie) = connected().await?;
+    registered(&server, &cookie).await?;
+    let key = server.device_key("luke", "phone").await?;
+    let list = server
+        .until(&key, "/speakers", |_, b| {
+            b["speakers"].as_array().is_some_and(|s| s.len() == 2)
+        })
+        .await?;
+    let kitchen = speaker_id(&list, "Kitchen");
+    let song = server.song.as_str();
+    let commands = |fake: &FakeAssistant| {
+        fake.received()
+            .into_iter()
+            .map(|r| r.command)
+            .filter(|c| {
+                [
+                    "player_queues/clear",
+                    "player_queues/shuffle",
+                    "player_queues/play_media",
+                    "player_queues/play_index",
+                    "players/cmd/seek",
+                ]
+                .contains(&c.as_str())
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Started on its second song, part way in: queued without playing, then started there.
+    let (status, played) = server
+        .call(
+            &key,
+            reqwest::Method::POST,
+            &format!("/speakers/{kitchen}/play"),
+            Some(
+                json!({"items": [{"song_id": song}, {"song_id": song}], "start_index": 1,
+                          "position_ms": 30_000, "shuffle": false}),
+            ),
+        )
+        .await?;
+    assert_eq!(status, 202, "{played}");
+    let started = fake.wait_for("player_queues/play_index", 1).await;
+    assert_eq!(started[0].args["index"], 1);
+    assert_eq!(started[0].args["seek_position"], 30);
+    let media = fake.received_named("player_queues/play_media");
+    assert_eq!(media.len(), 1);
+    assert_eq!(media[0].args["option"], "add");
+    assert_eq!(
+        commands(&fake),
+        [
+            "player_queues/clear",
+            "player_queues/shuffle",
+            "player_queues/play_media",
+            "player_queues/play_index"
+        ]
+    );
+
+    // From the top, Music Assistant's own replace starts it, with nothing after.
+    let (status, _) = server
+        .call(
+            &key,
+            reqwest::Method::POST,
+            &format!("/speakers/{kitchen}/play"),
+            Some(json!({"items": [{"song_id": song}, {"song_id": song}]})),
+        )
+        .await?;
+    assert_eq!(status, 202);
+    fake.wait_for("player_queues/play_media", 2).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let after: Vec<String> = commands(&fake).into_iter().skip(4).collect();
+    assert_eq!(after, ["player_queues/play_media"]);
+    assert_eq!(
+        fake.received_named("player_queues/play_media")[1].args["option"],
+        "replace"
+    );
+    server.assistant.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn idempotent_play_requests_are_replayed() -> TestResult {
     let (server, fake, cookie) = connected().await?;
     registered(&server, &cookie).await?;

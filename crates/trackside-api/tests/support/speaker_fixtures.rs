@@ -669,6 +669,7 @@ fn admin() -> Result<Out, serde_json::Error> {
         }),
         relays_active: 1,
         relays_max: 4,
+        relay_failure: None,
         server: Some(facts(65, "2.10.13")),
         services: Some(2),
         speakers: Some(5),
