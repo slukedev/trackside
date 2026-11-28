@@ -98,6 +98,16 @@ fn unsupported(capability: Capability) -> SpeakerError {
     }
 }
 
+/// Which stage of a phone's relay a refused play stopped at, for the dashboard; `None` for a
+/// request that was wrong rather than refused.
+fn refused_stage(error: &SpeakerError) -> Option<&'static str> {
+    match error {
+        SpeakerError::Unavailable | SpeakerError::Offline => Some("join"),
+        SpeakerError::NotFound | SpeakerError::Invalid { .. } | SpeakerError::RelayEnded => None,
+        _ => Some("play"),
+    }
+}
+
 fn need(speaker: &Speaker, capability: Capability) -> Result<(), SpeakerError> {
     if speaker.has(capability) {
         Ok(())
@@ -195,10 +205,16 @@ impl Inner {
         if owner.is_some_and(|u| u != caller.user) {
             return Err(SpeakerError::NotFound);
         }
+        let live = owner.and_then(|_| self.relay.live(id));
         let hub = lock(&self.hub);
-        let Some(speaker) = hub.speaker(id) else {
+        // A phone's player Music Assistant still lists from an earlier session, unavailable
+        // since that one left, is joining again like one it does not list yet.
+        let listed = hub
+            .speaker(id)
+            .filter(|speaker| live.is_none() || speaker.availability != Availability::Unavailable);
+        let Some(speaker) = listed else {
             drop(hub);
-            return match (self.relay.live(id), owner) {
+            return match (live, owner) {
                 (Some(live), _) => Ok(Target {
                     speaker: Arc::new(crate::convert::relay_placeholder(
                         id.clone(),
@@ -305,8 +321,37 @@ impl Inner {
         })
     }
 
-    #[expect(clippy::too_many_lines, reason = "one arm per command")]
+    /// Runs a speaker command. A refused play on a phone's relay is noted for the dashboard
+    /// and logged as a warning with its stage.
     pub(crate) async fn command(
+        self: &Arc<Self>,
+        caller: &Access,
+        id: &SpeakerId,
+        command: SpeakerCommand,
+    ) -> Result<CommandAccepted, SpeakerError> {
+        let plays = matches!(
+            command,
+            SpeakerCommand::Play(_)
+                | SpeakerCommand::Playback(PlaybackAction::Play | PlaybackAction::Toggle)
+        );
+        let action = command.action();
+        let outcome = self.run_command(caller, id, command).await;
+        if let Err(error) = &outcome
+            && plays
+            && self.relay.owner_of(id) == Some(caller.user)
+            && let Some(stage) = refused_stage(error)
+        {
+            self.relay.note_failure(
+                self.now(),
+                stage,
+                format!("Trackside refused the {action}: {error}."),
+            );
+        }
+        outcome
+    }
+
+    #[expect(clippy::too_many_lines, reason = "one arm per command")]
+    async fn run_command(
         self: &Arc<Self>,
         caller: &Access,
         id: &SpeakerId,
@@ -540,12 +585,21 @@ impl Inner {
                 self.tasks.spawn(async move {
                     let deadline = tokio::time::Instant::now() + player_wait;
                     for player in &joining {
-                        if !me.wait_for_player(player, deadline).await {
-                            if me.relay.is_relay_player(player) {
+                        let relay = me.relay.is_relay_player(player);
+                        let joined = if relay {
+                            me.wait_for_relay_player(player, deadline).await
+                        } else {
+                            me.wait_for_player(player, deadline).await
+                        };
+                        if !joined {
+                            if relay {
                                 me.relay.note_failure(
                                     me.now(),
                                     "join",
-                                    String::from("Music Assistant did not list the phone's relay player in time."),
+                                    format!(
+                                        "Music Assistant did not list the phone's relay player as available within {} s, so the {action} was not sent.",
+                                        player_wait.as_secs()
+                                    ),
                                 );
                             }
                             me.finish(

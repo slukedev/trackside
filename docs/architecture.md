@@ -1778,8 +1778,12 @@ phone, with `trackside-sendspin`, and serves that player's audio as live HLS.
   device's row is swept on `CredentialRevoked` and at start. Every relay player Trackside has a
   key for is hidden from other users and from grouping; while its session lives, its owner sees
   it as a `kind: phone` speaker (`o` id `BLAKE3("speaker" ‖ ma_server_id ‖ client_id)`), and
-  speaker events about it reach only them. Commands for a phone MA does not list yet (it is
-  still joining) wait up to 10 s for the player. Sessions end with `assistant_unavailable` when
+  speaker events about it reach only them. Commands for a phone MA does not list as available
+  yet (it is still joining, or MA kept its player from an earlier session and lists it
+  unavailable until the new connection attaches) wait up to 10 s for the player; halfway the
+  session's Sendspin connection leaves with goodbye `restart` and comes straight back, so MA
+  registers it afresh. One relay open runs at a time, so starts racing for a phone get its one
+  session. Sessions end with `assistant_unavailable` when
   the speakers list turns `unavailable`, `revoked` on revocation, and `server_restart` with a
   goodbye on shutdown.
 

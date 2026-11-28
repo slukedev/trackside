@@ -191,6 +191,8 @@ pub(crate) struct Relays {
     owners: Mutex<HashMap<SpeakerId, UserKey>>,
     /// Why a phone's relay last stopped short of playing.
     failure: Mutex<Option<RelayFailure>>,
+    /// One open at a time, so starts that race for the same phone get the one session.
+    opening: tokio::sync::Mutex<()>,
     ffmpeg: Option<PathBuf>,
     tuning: RelayTuning,
 }
@@ -213,6 +215,7 @@ impl Relays {
             sessions: Mutex::new(HashMap::new()),
             owners: Mutex::new(HashMap::new()),
             failure: Mutex::new(None),
+            opening: tokio::sync::Mutex::new(()),
             ffmpeg,
             tuning,
         }
@@ -262,6 +265,18 @@ impl Relays {
                 let info = m.session.info();
                 (info.state, info.generation)
             })
+    }
+
+    /// Connects the live relay on Music Assistant's `player` to it again (see
+    /// [`RelaySession::rejoin`]).
+    pub(crate) fn rejoin(&self, player: &str) {
+        let session = lock(&self.sessions)
+            .values()
+            .find(|m| m.player == player && !m.session.is_ended())
+            .map(|m| Arc::clone(&m.session));
+        if let Some(session) = session {
+            session.rejoin();
+        }
     }
 
     pub(crate) fn is_relay_player(&self, player: &str) -> bool {
@@ -530,6 +545,8 @@ impl Inner {
             return Err(RelayError::Unsupported("relay_cellular"));
         }
         let manager = self.relay.manager().ok_or(RelayError::Unavailable)?;
+        // Held until the session is known here too, so a start racing this one finds it.
+        let _one = self.relay.opening.lock().await;
         let server_id = lock(&self.hub)
             .server_id
             .clone()
@@ -691,16 +708,37 @@ impl Inner {
         }
     }
 
-    /// Waits until Music Assistant lists `player`, or `deadline` passes.
+    /// Waits until Music Assistant lists `player` as available, or `deadline` passes. A
+    /// player it still lists from an earlier session, unavailable since that one left, is not
+    /// there yet.
     pub(crate) async fn wait_for_player(&self, player: &str, deadline: Instant) -> bool {
         loop {
             let changed = self.hub_changed.notified();
-            if lock(&self.hub).players.contains_key(player) {
+            if self.player_ready(player) {
                 return true;
             }
             if tokio::time::timeout_at(deadline, changed).await.is_err() {
-                return lock(&self.hub).players.contains_key(player);
+                return self.player_ready(player);
             }
         }
+    }
+
+    /// Waits for a relay's player like [`Inner::wait_for_player`], connecting the relay to
+    /// Music Assistant again once halfway through when the player is still not there.
+    pub(crate) async fn wait_for_relay_player(&self, player: &str, deadline: Instant) -> bool {
+        let now = Instant::now();
+        let halfway = now + deadline.saturating_duration_since(now) / 2;
+        if self.wait_for_player(player, halfway).await {
+            return true;
+        }
+        self.relay.rejoin(player);
+        self.wait_for_player(player, deadline).await
+    }
+
+    fn player_ready(&self, player: &str) -> bool {
+        lock(&self.hub)
+            .players
+            .get(player)
+            .is_some_and(|p| p.available)
     }
 }

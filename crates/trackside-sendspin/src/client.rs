@@ -36,6 +36,8 @@ const MAX_WS_MESSAGE: usize = 128 << 10;
 
 enum Command {
     Goodbye(GoodbyeReason, oneshot::Sender<()>),
+    /// Drop the connection with goodbye `restart` and connect again at once.
+    Reconnect,
 }
 
 /// A running Sendspin player connection. Dropping it leaves the task running until its
@@ -80,6 +82,12 @@ impl Client {
     /// The Sendspin `client_id`, which Music Assistant uses as the player id.
     pub fn client_id(&self) -> &str {
         &self.id
+    }
+
+    /// Leaves the server with goodbye `restart` and connects again at once, so the server
+    /// registers the player afresh. Does nothing while no connection is up, or once closed.
+    pub fn reconnect(&self) {
+        let _ = self.commands.try_send(Command::Reconnect);
     }
 
     /// Says goodbye with `reason`, closes, and waits for the task to end.
@@ -131,6 +139,8 @@ fn tls_config(custom: Option<&[CertificateDer<'static>]>) -> Result<Arc<ClientCo
 /// How a connection ended.
 enum Ended {
     Goodbye,
+    /// Left with goodbye `restart` to connect again at once.
+    Reconnect,
     Lost(Error),
 }
 
@@ -156,12 +166,15 @@ async fn supervise(
         let connected = tokio::select! {
             biased;
             () = cancel.cancelled() => return stop(None),
-            command = commands.recv() => {
-                if let Some(Command::Goodbye(_, done)) = command {
+            command = commands.recv() => match command {
+                // Connecting already.
+                Some(Command::Reconnect) => continue,
+                Some(Command::Goodbye(_, done)) => {
                     let _ = done.send(());
+                    return stop(None);
                 }
-                return stop(None);
-            }
+                None => return stop(None),
+            },
             result = establish(&config, tls.as_ref(), &clock) => result,
         };
         let error = match connected {
@@ -185,6 +198,14 @@ async fn supervise(
                 }
                 match ended {
                     Ended::Goodbye => return stop(None),
+                    Ended::Reconnect => {
+                        attempt = 0;
+                        handler.handle(Event::Disconnected {
+                            error: Error::Closed,
+                            retry_in: Duration::ZERO,
+                        });
+                        continue;
+                    }
                     Ended::Lost(error) => error,
                 }
             }
@@ -205,12 +226,14 @@ async fn supervise(
         tokio::select! {
             biased;
             () = cancel.cancelled() => return stop(None),
-            command = commands.recv() => {
-                if let Some(Command::Goodbye(_, done)) = command {
+            command = commands.recv() => match command {
+                Some(Command::Reconnect) => {}
+                Some(Command::Goodbye(_, done)) => {
                     let _ = done.send(());
+                    return stop(None);
                 }
-                return stop(None);
-            }
+                None => return stop(None),
+            },
             () = tokio::time::sleep(retry_in) => {}
         }
     }
@@ -542,6 +565,10 @@ impl<'a> Connection<'a> {
                         self.goodbye(reason).await;
                         let _ = done.send(());
                         Flow::Stop(Ended::Goodbye)
+                    }
+                    Some(Command::Reconnect) => {
+                        self.goodbye(GoodbyeReason::Restart).await;
+                        Flow::Stop(Ended::Reconnect)
                     }
                     None => {
                         self.goodbye(GoodbyeReason::Shutdown).await;

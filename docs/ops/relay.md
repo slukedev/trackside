@@ -67,7 +67,12 @@ a warning (`a phone's relay did not play`, with its `stage`):
 
 - `connect`: Music Assistant's Sendspin server turned the relay player away. The Sendspin
   provider's lines in Music Assistant's log say why.
-- `join`: Music Assistant did not list the phone's player within ten seconds.
+- `join`: Music Assistant did not list the phone's player as available within ten seconds.
+  A phone that played before keeps its player in Music Assistant, shown unavailable until the
+  phone connects again; plays wait for that, and halfway Trackside connects the phone's relay
+  again so Music Assistant registers it afresh. Look in Music Assistant's log for "attached to
+  player" with the phone's name: without it, the Sendspin provider never took the player back.
+  A play refused because Music Assistant is not reachable at all is noted the same way.
 - `play`: Music Assistant refused the play. The message is Music Assistant's own: a service
   signed out, a song it can't find, or no Widevine files for Apple Music.
 - `audio`: Music Assistant took the play and sent no audio for 30 seconds. Look in its log for

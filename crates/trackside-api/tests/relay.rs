@@ -1430,3 +1430,135 @@ async fn the_dashboard_says_music_assistant_sent_a_relay_no_audio_until_one_play
     rig.server.assistant.shutdown().await;
     Ok(())
 }
+
+/// A phone that played and left: Music Assistant keeps its player (its queue has items) and
+/// lists it unavailable. Returns the player id.
+async fn played_and_left(rig: &mut Rig, key: &str) -> Result<String, Error> {
+    let session = open(&rig.server, key).await?;
+    let id = session["id"].as_str().ok_or("id")?.to_owned();
+    let mut conn = join(rig).await;
+    let player = conn.client_id();
+    rig.fake
+        .update_player(&player, |p| p["available"] = json!(false));
+    rig.server
+        .until(key, "/speakers", |_, b| {
+            b["speakers"].as_array().is_some_and(|s| {
+                s.iter()
+                    .any(|s| s["kind"] == "phone" && s["availability"] == "unavailable")
+            })
+        })
+        .await?;
+    let (status, _) = rig
+        .server
+        .call(
+            key,
+            reqwest::Method::DELETE,
+            &format!("/relay/sessions/{id}"),
+            None,
+        )
+        .await?;
+    assert_eq!(status, 204);
+    conn.closed().await;
+    Ok(player)
+}
+
+/// Accepts the relay's next Sendspin connection and brings it to an active player.
+async fn connect_again(rig: &mut Rig) -> FakeConn {
+    let mut conn = rig.spin.accept().await;
+    conn.expect_auth().await;
+    conn.auth_ok().await;
+    conn.ready().await;
+    conn
+}
+
+#[tokio::test]
+async fn a_play_waits_for_music_assistant_to_list_a_kept_phone_player_again() -> TestResult {
+    let mut rig = rig(|_, _| {}).await?;
+    let key = rig.server.device_key("luke", "iphone").await?;
+    let player = played_and_left(&mut rig, &key).await?;
+
+    let session = open_playing(&rig, &key).await?;
+    assert_eq!(
+        session["state"], "starting",
+        "accepted, not speaker_offline"
+    );
+    let conn = connect_again(&mut rig).await;
+    assert_eq!(conn.client_id(), player, "the same player as before");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        rig.fake
+            .received_named("player_queues/play_media")
+            .is_empty(),
+        "nothing goes to a player Music Assistant lists as unavailable"
+    );
+    rig.fake
+        .update_player(&player, |p| p["available"] = json!(true));
+    let sent = rig.fake.wait_for("player_queues/play_media", 1).await;
+    assert_eq!(sent[0].args["queue_id"], json!(player), "{:?}", sent[0]);
+    rig.server.assistant.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_phone_music_assistant_does_not_list_again_reconnects_then_says_join() -> TestResult {
+    let mut rig = rig(|_, tuning| tuning.player_wait = Duration::from_secs(2)).await?;
+    let key = rig.server.device_key("luke", "iphone").await?;
+    let player = played_and_left(&mut rig, &key).await?;
+
+    open_playing(&rig, &key).await?;
+    let mut first = connect_again(&mut rig).await;
+    let goodbye = first.expect("client/goodbye").await;
+    assert_eq!(goodbye["reason"], "restart", "connects again halfway");
+    let again = connect_again(&mut rig).await;
+    assert_eq!(again.client_id(), player);
+    let failure = last_failure(&rig).await?;
+    assert_eq!(failure["stage"], "join");
+    assert!(
+        failure["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("available")),
+        "{failure}"
+    );
+    assert_eq!(
+        rig.fake.received_named("player_queues/play_media").len(),
+        0,
+        "nothing goes to a player Music Assistant does not list as available"
+    );
+    rig.server.assistant.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn starts_that_race_for_one_phone_get_one_session() -> TestResult {
+    let rig = rig(|_, _| {}).await?;
+    let key = rig.server.device_key("luke", "iphone").await?;
+    let starts = (0..3).map(|_| {
+        rig.server.call(
+            &key,
+            reqwest::Method::POST,
+            "/relay/sessions",
+            Some(json!({"tier": "lossless"})),
+        )
+    });
+    let answers = futures_util::future::join_all(starts).await;
+    let mut statuses = Vec::new();
+    let mut ids = Vec::new();
+    for answer in answers {
+        let (status, body) = answer?;
+        statuses.push(status);
+        ids.push(body["id"].clone());
+    }
+    statuses.sort_unstable();
+    assert_eq!(statuses, vec![200, 200, 201], "{ids:?}");
+    assert!(
+        ids.iter().all(|id| *id == ids[0] && id.is_string()),
+        "{ids:?}"
+    );
+    let (_, status) = rig
+        .server
+        .admin(&rig.cookie, reqwest::Method::GET, "/music-assistant", None)
+        .await?;
+    assert_eq!(status["relays"]["active"], 1);
+    rig.server.assistant.shutdown().await;
+    Ok(())
+}

@@ -399,6 +399,7 @@ pub struct RelaySession {
     shared: Arc<Shared>,
     pub(crate) user: String,
     pub(crate) device: String,
+    client: Arc<sendspin::Client>,
     task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -482,6 +483,7 @@ impl RelaySession {
             shared,
             user,
             device,
+            client,
             task: Mutex::new(Some(task)),
         })
     }
@@ -547,6 +549,20 @@ impl RelaySession {
             self.shared.start_epoch(&mut inner);
         }
         self.shared.changed(&inner);
+    }
+
+    /// Connects the player to Music Assistant again, for one it does not list (yet): the
+    /// Sendspin connection leaves with goodbye `restart` and comes straight back, which has
+    /// Music Assistant register the player afresh. Does nothing once ended or while playing.
+    pub fn rejoin(&self) {
+        {
+            let inner = self.shared.lock();
+            if inner.ended.is_some() || inner.state == SessionState::Playing {
+                return;
+            }
+        }
+        tracing::info!("relay player not listed by Music Assistant, connecting it again");
+        self.client.reconnect();
     }
 
     /// Ends the session: goodbye to Music Assistant, playlists end.

@@ -1879,8 +1879,9 @@ Before setup: `{"configured": false, "connection": {"state": "not_set_up"}, "ena
 - `relays`: phones streaming now (`active`) and at most (`max`). `last_failure` `{"at",
   "message", "stage"}` says why a phone's relay last stopped short of playing, until one plays:
   `stage` `connect` (Music Assistant's Sendspin server turned the relay player away), `join`
-  (Music Assistant did not list the player in time), `play` (Music Assistant refused the play;
-  `message` is its own error) or `audio` (it took the play and sent no audio within 30 s; its
+  (Music Assistant did not list the player as available in time, or was not reachable),
+  `play` (Music Assistant refused the play, `message` is its own error; or Trackside did,
+  saying so) or `audio` (it took the play and sent no audio within 30 s; its
   log says why). The same line goes to Trackside's log as a warning.
 - `custom_ca: true` when a certificate authority for `https` is set (`ca_pem`, or
   `music_assistant.ca_file` in the configuration). With it, only that CA is trusted for Music
@@ -2991,6 +2992,12 @@ device key with `stream` and `features.catalog.relay`; `relay_cellular` for `tie
 | `GET /api/v1/relay/sessions/{id}` | library | the caller's own, live or ended in the last 10 minutes; `404` otherwise |
 | `PATCH /api/v1/relay/sessions/{id}` | stream, the owning device | `{"tier": "lossless" \| "cellular"}` → `200` RelaySession; while playing a new generation starts. Another device: `404` |
 | `DELETE /api/v1/relay/sessions/{id}` | stream | ends it (`closed`); the player leaves Music Assistant. `204` |
+
+Starts that race for the same device get its one session: one `201`, the others `200`. A
+command for the relay speaker before Music Assistant lists its player as available (still
+joining, or kept unavailable from an earlier session) is accepted (`202`) and waits up to
+10 s for the player; past that its command result is `timed_out` and the dashboard's
+`last_failure` says `join`.
 
 Limits: 1 session per device (reused), 3 per user (`music_assistant.relay_max_per_user`),
 `music_assistant.relay_max_sessions` per server (default 4). Over one: `409 conflict`,
