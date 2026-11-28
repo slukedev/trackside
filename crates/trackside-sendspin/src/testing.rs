@@ -393,8 +393,8 @@ impl FakeConn {
         .await;
     }
 
-    /// Handshake, hello, an activation with the player role, one time burst and the client's
-    /// `client/state`. Returns `client/hello`'s payload.
+    /// Handshake, hello, an activation with the player role, the client's `client/state` and
+    /// its first time burst, answered. Returns `client/hello`'s payload.
     pub async fn ready(&mut self) -> Value {
         self.handshake().await;
         self.send("server/hello", json!({"name": "Music Assistant"}))
@@ -402,7 +402,21 @@ impl FakeConn {
         let hello = self.expect("client/hello").await;
         self.activate_player().await;
         self.expect("client/state").await;
+        self.answer_burst().await;
         hello
+    }
+
+    /// Answers `client/time` requests until the client sends none for a moment (its burst is
+    /// over). Anything else read goes to `seen`.
+    pub async fn answer_burst(&mut self) {
+        let quiet = Duration::from_millis(100);
+        while let Ok(Some(message)) = tokio::time::timeout(quiet, self.try_recv()).await {
+            if message["type"] == "client/time" {
+                self.answer_time(&message["payload"]).await;
+            } else {
+                self.seen.push(message);
+            }
+        }
     }
 
     pub async fn activate_player(&mut self) {

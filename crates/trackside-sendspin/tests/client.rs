@@ -256,7 +256,7 @@ async fn nothing_but_the_hello_goes_out_before_activation() {
 }
 
 #[tokio::test]
-async fn client_state_waits_for_the_player_role_and_a_measurement() {
+async fn client_state_waits_for_the_player_role() {
     let mut s = start().await;
     let mut conn = accept_authed(&mut s.server).await;
     conn.handshake().await;
@@ -308,6 +308,7 @@ async fn a_burst_sends_each_request_after_the_previous_reply() {
     conn.send("server/hello", json!({"name": "MA"})).await;
     conn.expect("client/hello").await;
     conn.activate_player().await;
+    assert_eq!(conn.recv().await["type"], "client/state");
     for _ in 0..8 {
         let request = conn.recv().await;
         assert_eq!(request["type"], "client/time");
@@ -319,7 +320,6 @@ async fn a_burst_sends_each_request_after_the_previous_reply() {
         );
         conn.answer_time(&request["payload"]).await;
     }
-    assert_eq!(conn.expect("client/state").await["available"], true);
     next_event(&mut s.events, |e| matches!(e, Event::Synced)).await;
     let mapped = s.client.clock().to_local_us(conn.server_now_us());
     let local = s.client.clock().now_us();
@@ -356,9 +356,54 @@ async fn an_unanswered_time_request_does_not_stall_the_burst() {
     conn.send("server/hello", json!({"name": "MA"})).await;
     conn.expect("client/hello").await;
     conn.activate_player().await;
+    conn.expect("client/state").await;
     let ignored = conn.recv().await;
     assert_eq!(ignored["type"], "client/time");
+    let next = conn.recv().await;
+    assert_eq!(
+        next["type"], "client/time",
+        "the burst goes on past the wait"
+    );
+    assert_ne!(next["payload"], ignored["payload"]);
+    s.cancel.cancel();
+}
+
+#[tokio::test]
+async fn client_state_goes_out_at_activation_without_waiting_for_the_clock() {
+    // Music Assistant registers the player only once its initial client/state arrives (a
+    // strict server waits for it for good), so it must not wait for a time reply.
+    let mut s = start().await;
+    let mut conn = accept_authed(&mut s.server).await;
+    conn.handshake().await;
+    conn.send("server/hello", json!({"name": "MA"})).await;
+    conn.expect("client/hello").await;
+    conn.activate_player().await;
+    let first = conn.recv().await;
+    assert_eq!(first["type"], "client/state", "{first}");
+    assert!(!s.client.clock().is_synced());
+    s.cancel.cancel();
+}
+
+#[tokio::test]
+async fn a_reply_slower_than_the_wait_still_syncs_the_clock() {
+    let mut s = start_with(|c| c.time_reply_timeout = Duration::from_millis(50)).await;
+    let mut conn = accept_authed(&mut s.server).await;
+    conn.handshake().await;
+    conn.send("server/hello", json!({"name": "MA"})).await;
+    conn.expect("client/hello").await;
+    conn.activate_player().await;
     conn.expect("client/state").await;
+    let mut late = Vec::new();
+    for _ in 0..8 {
+        let request = conn.recv().await;
+        assert_eq!(request["type"], "client/time");
+        late.push(request);
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!s.client.clock().is_synced(), "nothing answered yet");
+    conn.answer_time(&late[0]["payload"]).await;
+    next_event(&mut s.events, |e| matches!(e, Event::Synced)).await;
+    assert!(s.client.clock().is_synced());
     s.cancel.cancel();
 }
 
@@ -711,4 +756,29 @@ async fn wss_trusts_the_custom_ca_alone_when_one_is_given() {
             .is_none()
     );
     cancel.cancel();
+}
+
+#[tokio::test]
+async fn a_reconnect_asked_while_connecting_lets_the_handshake_finish() {
+    let mut s = start().await;
+    let mut conn = accept_authed(&mut s.server).await;
+    s.client.reconnect();
+    conn.ready().await;
+    next_event(&mut s.events, |e| matches!(e, Event::Connected { .. })).await;
+    assert!(
+        s.server
+            .try_accept(Duration::from_millis(300))
+            .await
+            .is_none(),
+        "no second connection"
+    );
+    s.client.reconnect();
+    let goodbye = conn.expect("client/goodbye").await;
+    assert_eq!(
+        goodbye["reason"], "restart",
+        "an up connection leaves and comes back"
+    );
+    let mut again = accept_authed(&mut s.server).await;
+    again.ready().await;
+    s.cancel.cancel();
 }

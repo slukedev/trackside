@@ -69,6 +69,10 @@ struct Inner {
     pause_requested: bool,
     resume_due: bool,
     violations: u64,
+    /// Whether the Sendspin connection is up now.
+    connected: bool,
+    /// Why the Sendspin connection last dropped or failed, until it is up again.
+    connect_error: Option<String>,
 }
 
 struct Shared {
@@ -275,11 +279,31 @@ impl Shared {
         Self::set_state(inner, SessionState::Ended);
     }
 
+    /// Keeps whether the Sendspin connection is up, and why it last was not.
+    fn track_connection(inner: &mut Inner, event: &Event) {
+        match event {
+            Event::Connected { .. } => {
+                inner.connected = true;
+                inner.connect_error = None;
+            }
+            Event::Disconnected { error, .. } => {
+                inner.connected = false;
+                // A connection that closed says less than the failure before it.
+                if !matches!(error, sendspin::Error::Closed) || inner.connect_error.is_none() {
+                    inner.connect_error = Some(error.to_string());
+                }
+            }
+            Event::Stopped { .. } => inner.connected = false,
+            _ => {}
+        }
+    }
+
     fn on_event(self: &Arc<Self>, event: Event) {
         let mut inner = self.lock();
         if inner.ended.is_some() {
             return;
         }
+        Self::track_connection(&mut inner, &event);
         match event {
             Event::Activated { player, .. } => {
                 inner.activated |= player;
@@ -442,6 +466,8 @@ impl RelaySession {
             pause_requested: false,
             resume_due: false,
             violations: 0,
+            connected: false,
+            connect_error: None,
         };
         let (changed, _) = watch::channel(0);
         let placeholder = SessionInfo {
@@ -551,18 +577,44 @@ impl RelaySession {
         self.shared.changed(&inner);
     }
 
-    /// Connects the player to Music Assistant again, for one it does not list (yet): the
-    /// Sendspin connection leaves with goodbye `restart` and comes straight back, which has
-    /// Music Assistant register the player afresh. Does nothing once ended or while playing.
+    /// Connects the player to Music Assistant again, for one it does not list (yet): an
+    /// active player's Sendspin connection leaves with goodbye `restart` and comes straight
+    /// back, which has Music Assistant register the player afresh, and one waiting to retry
+    /// retries now. Does nothing once ended, while playing, or while the connection is up but
+    /// Music Assistant has not activated the player yet (it is still deciding, and starting
+    /// over would only make it start again).
     pub fn rejoin(&self) {
         {
             let inner = self.shared.lock();
-            if inner.ended.is_some() || inner.state == SessionState::Playing {
+            if inner.ended.is_some()
+                || inner.state == SessionState::Playing
+                || (inner.connected && !inner.player_active)
+            {
                 return;
             }
         }
         tracing::info!("relay player not listed by Music Assistant, connecting it again");
         self.client.reconnect();
+    }
+
+    /// The Sendspin connection as it is now, in words for the log and the dashboard.
+    pub fn connection(&self) -> String {
+        let inner = self.shared.lock();
+        match (&inner.ended, inner.connected, inner.player_active) {
+            (Some(_), _, _) => String::from("the relay session ended"),
+            (None, true, true) => String::from(
+                "its Sendspin connection is up and Music Assistant activated the player",
+            ),
+            (None, true, false) => String::from(
+                "its Sendspin connection is up but Music Assistant has not activated the player",
+            ),
+            (None, false, _) => match &inner.connect_error {
+                Some(error) => {
+                    format!("its Sendspin connection to Music Assistant is not up: {error}")
+                }
+                None => String::from("its Sendspin connection to Music Assistant is still opening"),
+            },
+        }
     }
 
     /// Ends the session: goodbye to Music Assistant, playlists end.

@@ -2995,9 +2995,10 @@ device key with `stream` and `features.catalog.relay`; `relay_cellular` for `tie
 
 Starts that race for the same device get its one session: one `201`, the others `200`. A
 command for the relay speaker before Music Assistant lists its player as available (still
-joining, or kept unavailable from an earlier session) is accepted (`202`) and waits up to
-10 s for the player; past that its command result is `timed_out` and the dashboard's
-`last_failure` says `join`.
+joining, or kept unavailable from an earlier session, or listed before its queue exists) is
+accepted (`202`) and waits up to 10 s for the player and its queue; past that its command
+result is `timed_out` and the dashboard's `last_failure` says `join`, with the state of the
+relay's Sendspin connection in `message`.
 
 Limits: 1 session per device (reused), 3 per user (`music_assistant.relay_max_per_user`),
 `music_assistant.relay_max_sessions` per server (default 4). Over one: `409 conflict`,

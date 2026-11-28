@@ -67,12 +67,18 @@ a warning (`a phone's relay did not play`, with its `stage`):
 
 - `connect`: Music Assistant's Sendspin server turned the relay player away. The Sendspin
   provider's lines in Music Assistant's log say why.
-- `join`: Music Assistant did not list the phone's player as available within ten seconds.
-  A phone that played before keeps its player in Music Assistant, shown unavailable until the
-  phone connects again; plays wait for that, and halfway Trackside connects the phone's relay
-  again so Music Assistant registers it afresh. Look in Music Assistant's log for "attached to
-  player" with the phone's name: without it, the Sendspin provider never took the player back.
-  A play refused because Music Assistant is not reachable at all is noted the same way.
+- `join`: Music Assistant did not list the phone's player as available, with its queue,
+  within ten seconds. A phone that played before keeps its player in Music Assistant, shown
+  unavailable until the phone connects again; plays wait for that, and halfway Trackside
+  connects the phone's relay again. The message says
+  how the relay's Sendspin connection stood: "is not up" with the error (Trackside's log also
+  has `sendspin connection lost, retrying` with it), "is still opening", "is up but Music
+  Assistant has not activated the player" (look for the Sendspin provider's lines about the
+  phone, such as a pairing it holds for it), or "is up and Music Assistant activated the
+  player" (Music Assistant took the player but did not list it). Look in Music Assistant's
+  log for "attached to player" with the phone's name: without it, the Sendspin provider never
+  took the player back. Its Sendspin lines are logged as `music_assistant.Sendspin` and
+  `aiosendspin`, with a capital S in the first, so search without case. A play refused because Music Assistant is not reachable at all is noted the same way.
 - `play`: Music Assistant refused the play. The message is Music Assistant's own: a service
   signed out, a song it can't find, or no Widevine files for Apple Music.
 - `audio`: Music Assistant took the play and sent no audio for 30 seconds. Look in its log for

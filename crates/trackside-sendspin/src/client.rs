@@ -2,6 +2,7 @@
 //! backoff, and the connection task that owns the socket. Nothing holds a lock across an await,
 //! and events go to the [`Handler`] synchronously, so the socket loop never waits on anyone.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -33,6 +34,8 @@ type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 const AUTH_CLOSE: u16 = 4001;
 /// Before transport mode only small text messages travel; afterwards one Noise message each.
 const MAX_WS_MESSAGE: usize = 128 << 10;
+/// Unanswered `client/time` requests remembered, two bursts' worth.
+const MAX_ASKED: usize = 16;
 
 enum Command {
     Goodbye(GoodbyeReason, oneshot::Sender<()>),
@@ -85,7 +88,8 @@ impl Client {
     }
 
     /// Leaves the server with goodbye `restart` and connects again at once, so the server
-    /// registers the player afresh. Does nothing while no connection is up, or once closed.
+    /// registers the player afresh. While waiting to retry it retries at once; while
+    /// connecting, or once closed, it does nothing.
     pub fn reconnect(&self) {
         let _ = self.commands.try_send(Command::Reconnect);
     }
@@ -162,23 +166,35 @@ async fn supervise(
     let mut dropped_at: Option<Instant> = None;
     let stop = |error: Option<Error>| handler.handle(Event::Stopped { error });
 
+    // Whether the last attempt failed too, so a streak of failures is logged once.
+    let mut failing = false;
+
     loop {
-        let connected = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return stop(None),
-            command = commands.recv() => match command {
-                // Connecting already.
-                Some(Command::Reconnect) => continue,
-                Some(Command::Goodbye(_, done)) => {
-                    let _ = done.send(());
-                    return stop(None);
-                }
-                None => return stop(None),
-            },
-            result = establish(&config, tls.as_ref(), &clock) => result,
+        let connecting = establish(&config, tls.as_ref(), &clock);
+        tokio::pin!(connecting);
+        let connected = loop {
+            tokio::select! {
+                biased;
+                () = cancel.cancelled() => return stop(None),
+                command = commands.recv() => match command {
+                    // Connecting already: starting over would throw away a handshake the
+                    // server may be about to finish.
+                    Some(Command::Reconnect) => {}
+                    Some(Command::Goodbye(_, done)) => {
+                        let _ = done.send(());
+                        return stop(None);
+                    }
+                    None => return stop(None),
+                },
+                result = &mut connecting => break result,
+            }
         };
         let error = match connected {
             Ok(established) => {
+                if failing {
+                    tracing::info!("sendspin connection up again");
+                }
+                failing = false;
                 generation += 1;
                 let warm = dropped_at.is_some_and(|at| at.elapsed() < config.retention);
                 handler.handle(Event::Connected {
@@ -221,7 +237,12 @@ async fn supervise(
         }
         let retry_in = config.backoff.delay(attempt, &mut rng);
         attempt = attempt.saturating_add(1);
-        tracing::debug!(%error, ?retry_in, "sendspin connection lost");
+        if failing {
+            tracing::debug!(%error, ?retry_in, "sendspin connection still down");
+        } else {
+            tracing::warn!(%error, ?retry_in, "sendspin connection lost, retrying");
+        }
+        failing = true;
         handler.handle(Event::Disconnected { error, retry_in });
         tokio::select! {
             biased;
@@ -497,6 +518,9 @@ struct Connection<'a> {
     /// Between answering a re-handshake and the `server/activate` under the new keys.
     rehandshaking: bool,
     burst: Option<Burst>,
+    /// `client/time` requests not answered yet, newest last: a reply past its wait still
+    /// counts.
+    asked: VecDeque<i64>,
     next_burst: Option<Instant>,
     synced_reported: bool,
     last_seen: Instant,
@@ -540,6 +564,7 @@ impl<'a> Connection<'a> {
             streaming: false,
             rehandshaking: false,
             burst: None,
+            asked: VecDeque::new(),
             next_burst: None,
             synced_reported: false,
             last_seen: now,
@@ -658,22 +683,32 @@ impl<'a> Connection<'a> {
             let t1 = self.clock.now_us();
             burst.sent += 1;
             burst.waiting = Some((t1, now + self.config.time_reply_timeout));
+            if self.asked.len() >= MAX_ASKED {
+                self.asked.pop_front();
+            }
+            self.asked.push_back(t1);
             return self.send_json(&wire::client_time(t1)).await;
         }
         let best = burst.best;
         self.burst = None;
         if let Some(best) = best {
             self.clock.update(&best);
-            if !self.synced_reported {
-                self.synced_reported = true;
-                self.handler.handle(Event::Synced);
-            }
+            self.report_synced();
         }
         self.send_state_if_due().await
     }
 
+    fn report_synced(&mut self) {
+        if !self.synced_reported {
+            self.synced_reported = true;
+            self.handler.handle(Event::Synced);
+        }
+    }
+
     async fn send_state_if_due(&mut self) -> Result<(), Error> {
-        if self.state_due && self.player && self.clock.is_synced() && !self.rehandshaking {
+        // The server holds the player back until this arrives (and a strict one for good), so
+        // it does not wait for the clock: nothing in it depends on the time.
+        if self.state_due && self.player && !self.rehandshaking {
             self.state_due = false;
             return self
                 .send_json(&wire::client_state(self.config.timing))
@@ -744,25 +779,42 @@ impl<'a> Connection<'a> {
                     return Err(Error::Protocol("malformed server/time".into()));
                 };
                 let received = self.clock.now_us();
-                if let Some(burst) = self.burst.as_mut()
-                    && burst
-                        .waiting
-                        .is_some_and(|(t1, _)| t1 == reply.client_transmitted)
-                {
-                    let exchange = Exchange {
-                        client_transmitted: reply.client_transmitted,
-                        server_received: reply.server_received,
-                        server_transmitted: reply.server_transmitted,
-                        client_received: received,
-                    };
-                    burst.waiting = None;
-                    if exchange.max_error() > 0
-                        && burst
-                            .best
-                            .is_none_or(|best| exchange.max_error() < best.max_error())
-                    {
-                        burst.best = Some(exchange);
+                let Some(asked) = self
+                    .asked
+                    .iter()
+                    .position(|t1| *t1 == reply.client_transmitted)
+                else {
+                    return Ok(());
+                };
+                self.asked.remove(asked);
+                let exchange = Exchange {
+                    client_transmitted: reply.client_transmitted,
+                    server_received: reply.server_received,
+                    server_transmitted: reply.server_transmitted,
+                    client_received: received,
+                };
+                let usable = exchange.max_error() > 0;
+                let Some(burst) = self.burst.as_mut() else {
+                    // A reply past its wait, after its burst ended: still a measurement, and
+                    // the only one while the server answers slower than the wait.
+                    if usable && !self.clock.is_synced() {
+                        self.clock.update(&exchange);
+                        self.report_synced();
                     }
+                    return Ok(());
+                };
+                if usable
+                    && burst
+                        .best
+                        .is_none_or(|best| exchange.max_error() < best.max_error())
+                {
+                    burst.best = Some(exchange);
+                }
+                if burst
+                    .waiting
+                    .is_some_and(|(t1, _)| t1 == reply.client_transmitted)
+                {
+                    burst.waiting = None;
                     return self.advance_time_sync().await;
                 }
                 Ok(())
@@ -847,8 +899,8 @@ impl<'a> Connection<'a> {
         if first {
             self.next_burst = Some(Instant::now());
         }
-        self.advance_time_sync().await?;
-        self.send_state_if_due().await
+        self.send_state_if_due().await?;
+        self.advance_time_sync().await
     }
 
     /// An in-band re-handshake (connection.md, Re-handshake): the prologue is the previous

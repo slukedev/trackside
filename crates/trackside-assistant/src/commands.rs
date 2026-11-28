@@ -208,10 +208,14 @@ impl Inner {
         let live = owner.and_then(|_| self.relay.live(id));
         let hub = lock(&self.hub);
         // A phone's player Music Assistant still lists from an earlier session, unavailable
-        // since that one left, is joining again like one it does not list yet.
-        let listed = hub
-            .speaker(id)
-            .filter(|speaker| live.is_none() || speaker.availability != Availability::Unavailable);
+        // since that one left, is joining again like one it does not list yet, and so is a
+        // new one whose queue Music Assistant has not made yet.
+        let listed = hub.speaker(id).filter(|speaker| {
+            live.as_ref().is_none_or(|live| {
+                speaker.availability != Availability::Unavailable
+                    && hub.queues.contains_key(&live.player)
+            })
+        });
         let Some(speaker) = listed else {
             drop(hub);
             return match (live, owner) {
@@ -593,11 +597,14 @@ impl Inner {
                         };
                         if !joined {
                             if relay {
+                                let connection = me.relay.connection_of(player).unwrap_or_else(
+                                    || String::from("the relay session ended"),
+                                );
                                 me.relay.note_failure(
                                     me.now(),
                                     "join",
                                     format!(
-                                        "Music Assistant did not list the phone's relay player as available within {} s, so the {action} was not sent.",
+                                        "Music Assistant did not list the phone's relay player as available, with its queue, within {} s ({connection}), so the {action} was not sent.",
                                         player_wait.as_secs()
                                     ),
                                 );

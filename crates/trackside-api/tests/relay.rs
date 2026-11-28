@@ -1562,3 +1562,138 @@ async fn starts_that_race_for_one_phone_get_one_session() -> TestResult {
     rig.server.assistant.shutdown().await;
     Ok(())
 }
+
+#[tokio::test]
+async fn a_new_phone_player_gets_its_play_once_music_assistant_has_made_its_queue() -> TestResult {
+    // Music Assistant announces a new player a moment before it makes the player's queue, and
+    // refuses a play for the queue in between ("Queue ... is not available"): the app then
+    // said "Music Assistant lost this device".
+    let mut rig = rig(|_, _| {}).await?;
+    let key = rig.server.device_key("luke", "iphone").await?;
+    open_playing(&rig, &key).await?;
+    let mut conn = rig.spin.accept().await;
+    conn.expect_auth().await;
+    conn.auth_ok().await;
+    conn.ready().await;
+    let id = conn.client_id();
+    let mut phone = player(&id, "Luke's iPhone", "sendspin--Sp1n");
+    phone["type"] = json!("player");
+    phone["hide_in_ui"] = json!(true);
+    phone["supported_features"] = json!(["pause", "seek", "next_previous", "play_media"]);
+    rig.fake.with(|m| m.players.push(phone.clone()));
+    rig.fake.emit("player_added", Some(&id), phone);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        rig.fake
+            .received_named("player_queues/play_media")
+            .is_empty(),
+        "nothing goes to a queue Music Assistant has not made yet"
+    );
+    let phone_queue = queue(&id);
+    rig.fake.with(|m| m.queues.push(phone_queue.clone()));
+    rig.fake.emit("queue_added", Some(&id), phone_queue);
+    let sent = rig.fake.wait_for("player_queues/play_media", 1).await;
+    assert_eq!(sent[0].args["queue_id"], json!(id), "{:?}", sent[0]);
+    rig.server.assistant.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_join_that_times_out_says_how_the_relay_connection_stands() -> TestResult {
+    let mut rig = rig(|_, tuning| tuning.player_wait = Duration::from_millis(600)).await?;
+    let key = rig.server.device_key("luke", "iphone").await?;
+    open_playing(&rig, &key).await?;
+    let mut conn = rig.spin.accept().await;
+    conn.expect_auth().await;
+    conn.auth_ok().await;
+    conn.ready().await;
+    // Halfway, an active player Music Assistant does not list connects again.
+    let goodbye = conn.expect("client/goodbye").await;
+    assert_eq!(goodbye["reason"], "restart");
+    let _again = connect_again(&mut rig).await;
+    let failure = last_failure(&rig).await?;
+    assert_eq!(failure["stage"], "join");
+    assert!(
+        failure["message"].as_str().is_some_and(|m| m
+            .contains("its Sendspin connection is up and Music Assistant activated the player")),
+        "{failure}"
+    );
+    rig.server.assistant.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_play_for_a_listed_phone_without_its_queue_yet_waits_for_the_queue() -> TestResult {
+    let mut rig = rig(|_, _| {}).await?;
+    let key = rig.server.device_key("luke", "iphone").await?;
+    let session = open(&rig.server, &key).await?;
+    let speaker = session["speaker_id"].as_str().ok_or("speaker")?.to_owned();
+    let mut conn = rig.spin.accept().await;
+    conn.expect_auth().await;
+    conn.auth_ok().await;
+    conn.ready().await;
+    let id = conn.client_id();
+    let mut phone = player(&id, "Luke's iPhone", "sendspin--Sp1n");
+    phone["type"] = json!("player");
+    phone["hide_in_ui"] = json!(true);
+    phone["supported_features"] = json!(["pause", "seek", "next_previous", "play_media"]);
+    rig.fake.with(|m| m.players.push(phone.clone()));
+    rig.fake.emit("player_added", Some(&id), phone);
+    rig.server
+        .until(&key, "/speakers", |_, b| {
+            b["speakers"].as_array().is_some_and(|s| {
+                s.iter()
+                    .any(|s| s["kind"] == "phone" && s["availability"] == "available")
+            })
+        })
+        .await?;
+    let (status, body) = rig
+        .server
+        .call(
+            &key,
+            reqwest::Method::POST,
+            &format!("/speakers/{speaker}/play"),
+            Some(json!({"items": [{"ref": spotify_track()?}]})),
+        )
+        .await?;
+    assert_eq!(status, 202, "{body}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        rig.fake
+            .received_named("player_queues/play_media")
+            .is_empty(),
+        "nothing goes to a queue Music Assistant has not made yet"
+    );
+    let phone_queue = queue(&id);
+    rig.fake.with(|m| m.queues.push(phone_queue.clone()));
+    rig.fake.emit("queue_added", Some(&id), phone_queue);
+    let sent = rig.fake.wait_for("player_queues/play_media", 1).await;
+    assert_eq!(sent[0].args["queue_id"], json!(id), "{:?}", sent[0]);
+    drop(conn);
+    rig.server.assistant.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_kept_phone_player_back_plays_while_its_queue_still_reads_unavailable() -> TestResult {
+    // Music Assistant updates a queue's `available` only with the queue's next change, a while
+    // after its player is back: only the player's availability and the queue's existence count.
+    let mut rig = rig(|_, _| {}).await?;
+    let key = rig.server.device_key("luke", "iphone").await?;
+    let player = played_and_left(&mut rig, &key).await?;
+    let mut stale = queue(&player);
+    stale["available"] = json!(false);
+    rig.fake.with(|m| {
+        m.queues.retain(|q| q["queue_id"] != player.as_str());
+        m.queues.push(stale.clone());
+    });
+    rig.fake.emit("queue_updated", Some(&player), stale);
+    open_playing(&rig, &key).await?;
+    let _conn = connect_again(&mut rig).await;
+    rig.fake
+        .update_player(&player, |p| p["available"] = json!(true));
+    let sent = rig.fake.wait_for("player_queues/play_media", 1).await;
+    assert_eq!(sent[0].args["queue_id"], json!(player), "{:?}", sent[0]);
+    rig.server.assistant.shutdown().await;
+    Ok(())
+}

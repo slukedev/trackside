@@ -279,6 +279,15 @@ impl Relays {
         }
     }
 
+    /// The Sendspin connection of the live relay on Music Assistant's `player`, in words.
+    pub(crate) fn connection_of(&self, player: &str) -> Option<String> {
+        let session = lock(&self.sessions)
+            .values()
+            .find(|m| m.player == player && !m.session.is_ended())
+            .map(|m| Arc::clone(&m.session))?;
+        Some(session.connection())
+    }
+
     pub(crate) fn is_relay_player(&self, player: &str) -> bool {
         lock(&self.sessions)
             .values()
@@ -712,27 +721,35 @@ impl Inner {
     /// player it still lists from an earlier session, unavailable since that one left, is not
     /// there yet.
     pub(crate) async fn wait_for_player(&self, player: &str, deadline: Instant) -> bool {
-        loop {
-            let changed = self.hub_changed.notified();
-            if self.player_ready(player) {
-                return true;
-            }
-            if tokio::time::timeout_at(deadline, changed).await.is_err() {
-                return self.player_ready(player);
-            }
-        }
+        self.wait_until(deadline, || self.player_ready(player))
+            .await
     }
 
-    /// Waits for a relay's player like [`Inner::wait_for_player`], connecting the relay to
-    /// Music Assistant again once halfway through when the player is still not there.
+    /// Waits for a relay's player like [`Inner::wait_for_player`], and for its queue: Music
+    /// Assistant announces a new player a moment before it makes its queue, and refuses a
+    /// play for the queue in between ("Queue ... is not available"). Halfway through, a relay whose player
+    /// is still not there is connected to Music Assistant again (see [`RelaySession::rejoin`]).
     pub(crate) async fn wait_for_relay_player(&self, player: &str, deadline: Instant) -> bool {
         let now = Instant::now();
         let halfway = now + deadline.saturating_duration_since(now) / 2;
-        if self.wait_for_player(player, halfway).await {
+        let ready = || self.player_ready(player) && self.queue_ready(player);
+        if self.wait_until(halfway, ready).await {
             return true;
         }
         self.relay.rejoin(player);
-        self.wait_for_player(player, deadline).await
+        self.wait_until(deadline, ready).await
+    }
+
+    async fn wait_until(&self, deadline: Instant, ready: impl Fn() -> bool) -> bool {
+        loop {
+            let changed = self.hub_changed.notified();
+            if ready() {
+                return true;
+            }
+            if tokio::time::timeout_at(deadline, changed).await.is_err() {
+                return ready();
+            }
+        }
     }
 
     fn player_ready(&self, player: &str) -> bool {
@@ -740,5 +757,12 @@ impl Inner {
             .players
             .get(player)
             .is_some_and(|p| p.available)
+    }
+
+    /// Whether Music Assistant has made the player's own queue (a relay player is never
+    /// grouped, so it plays its own). Its `available` is not asked: Music Assistant updates it
+    /// only with the queue's next change, a while after the player is back.
+    fn queue_ready(&self, player: &str) -> bool {
+        lock(&self.hub).queues.contains_key(player)
     }
 }

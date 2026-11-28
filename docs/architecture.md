@@ -1780,9 +1780,19 @@ phone, with `trackside-sendspin`, and serves that player's audio as live HLS.
   it as a `kind: phone` speaker (`o` id `BLAKE3("speaker" ‖ ma_server_id ‖ client_id)`), and
   speaker events about it reach only them. Commands for a phone MA does not list as available
   yet (it is still joining, or MA kept its player from an earlier session and lists it
-  unavailable until the new connection attaches) wait up to 10 s for the player; halfway the
-  session's Sendspin connection leaves with goodbye `restart` and comes straight back, so MA
-  registers it afresh. One relay open runs at a time, so starts racing for a phone get its one
+  unavailable until the new connection attaches) wait up to 10 s for the player and its queue
+  (MA makes the queue a moment after it announces a new player, and refuses plays until then;
+  the queue's own `available` lags behind the player's and is not asked).
+  Halfway, a session whose player MA activated but does not list leaves with goodbye `restart`
+  and comes straight back (MA 2.11 takes the connection back into the same protocol without
+  registering it again); one waiting to retry retries at once; one still connecting, or
+  connected and not activated yet, is left to finish. The client sends its initial
+  `client/state` as soon as the player role is active, before the clock has synced: MA
+  registers the player only once it arrives (after 5 s without it, and never in strict mode),
+  so it must not wait on time replies. A `server/time` reply past its 1 s wait still counts as
+  a measurement. The join failure names the Sendspin connection's state, and a lost relay
+  connection is logged once as a warning with its error. One relay open runs at a time, so
+  starts racing for a phone get its one
   session. Sessions end with `assistant_unavailable` when
   the speakers list turns `unavailable`, `revoked` on revocation, and `server_restart` with a
   goodbye on shutdown.
