@@ -2,15 +2,18 @@
 # Prints the image tags for one variant, one per line. Used by .github/workflows/images.yml.
 #
 #   packaging/docker/image-tags.sh <slim|standard|acquire> release <X.Y.Z[-pre]> <latest: true|false>
+#   packaging/docker/image-tags.sh <slim|standard|acquire> edge <commit hash>
 #
 # standard is the unsuffixed default; slim and acquire add -slim and -acquire. A release that
 # is GitHub's latest also gets latest, latest-<variant> and the older bare slim and acquire.
+# An edge build of main gets edge-<short hash> and edge, never latest or a version.
 # The first line is the one tag that never moves.
 
 set -eu
 
 usage() {
   echo "usage: image-tags.sh <slim|standard|acquire> release <version> <true|false>" >&2
+  echo "       image-tags.sh <slim|standard|acquire> edge <commit hash>" >&2
   exit 2
 }
 
@@ -41,6 +44,16 @@ case "$kind" in
       echo "latest$suffix"
       if [ -n "$suffix" ]; then echo "$variant"; fi
     fi
+    ;;
+  edge)
+    revision=${3:-}
+    echo "$revision" | grep -Eq '^[0-9a-f]{7,40}$' || {
+      echo "not a commit hash: $revision" >&2
+      exit 1
+    }
+    short=$(echo "$revision" | cut -c1-7)
+    echo "edge-$short$suffix"
+    echo "edge$suffix"
     ;;
   *) usage ;;
 esac

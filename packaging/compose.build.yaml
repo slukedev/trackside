@@ -1,6 +1,7 @@
 # Build Trackside on this machine from the source on GitHub, instead of pulling an image.
-# This is how to run main between releases. Layer it on top of compose.yaml (and after
-# compose.acquire.yaml or compose.tailscale.yaml, if you use them):
+# This runs any ref, main included (the edge images are the other way to run main). Layer it
+# on top of compose.yaml (and after compose.acquire.yaml or compose.tailscale.yaml, if you
+# use them):
 #
 #   docker compose -f compose.yaml -f compose.build.yaml up -d --build
 #

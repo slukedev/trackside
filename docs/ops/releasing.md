@@ -13,10 +13,9 @@ the arm64 images):
   release GitHub marks as latest, `latest`, `slim` and `acquire` (also `latest-slim` and
   `latest-acquire`). A pre-release gets only `X.Y.Z-rc.N` tags.
 
-Every push to `main` already ran the full checks in `ci.yml`. Nothing publishes images
-between releases: people who run `main` build it themselves with
-[`compose.build.yaml`](install.md#building-from-source-with-compose), so a release is the
-first time a commit's images exist on ghcr.io. The performance and scenario checks that need
+Every push to `main` already ran the full checks in `ci.yml`, and `images.yml` published its
+images as [`edge` and `edge-<commit>`](install.md#edge-images-of-main) tags. A release builds
+its images again from the tag; edge builds never move `latest` or a version tag. The performance and scenario checks that need
 a person are in `tests-e2e/RELEASE.md`.
 
 ## Checklist

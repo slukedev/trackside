@@ -19,8 +19,9 @@ Contents: [Building from source with Compose](#building-from-source-with-compose
 [Docker](#docker), [Docker Compose](#docker-compose), [Binary](#binary), [systemd](#systemd),
 [NAS](#nas).
 
-Images, binaries and packages are published only for releases. Until the first release, and
-whenever you want `main` between releases, build the image on your own machine.
+Binaries and packages are published only for releases. Release images get version tags and
+`latest`; every commit on `main` also gets [`edge` images](#edge-images-of-main). To run
+another branch or commit, build the image on your own machine.
 
 ## Building from source with Compose
 
@@ -61,7 +62,7 @@ only recompile what changed. `docker builder prune` gives the cache space back, 
 a full build next time.
 
 To update, run `docker compose up -d --build` again: Docker fetches the ref anew and restarts
-the server if the image changed. Read [upgrading.md](upgrading.md#building-from-main) first;
+the server if the image changed. Read [upgrading.md](upgrading.md#running-main) first;
 `main` may change the database before a release does.
 
 The image a local build makes is the same as the published one, without the cosign signature
@@ -84,8 +85,8 @@ docker logs trackside
 ### Images and tags
 
 Each release publishes images to `ghcr.io/slukedev/trackside` for `linux/amd64` and
-`linux/arm64`, signed with cosign and shipped with SBOM and provenance attestations. Nothing
-is published between releases.
+`linux/arm64`, signed with cosign and shipped with SBOM and provenance attestations. Every
+push to `main` publishes the same images as [edge](#edge-images-of-main) tags.
 
 | Variant | Tags | Base | Includes | For |
 |---|---|---|---|---|
@@ -94,8 +95,8 @@ is published between releases.
 | acquire | `acquire` or `latest-acquire`, `X.Y.Z-acquire`, `X.Y-acquire`, `X-acquire` | distroless cc (Debian 13) | Trackside, ffmpeg, yt-dlp, Deno | [acquisition](acquisition.md) |
 
 `latest` is the newest release, and `X.Y.Z` is one release that never changes. To run `main`
-instead, [build it yourself](#building-from-source-with-compose): it has the newest changes
-and may break.
+instead, use the [edge images](#edge-images-of-main): they have the newest changes and may
+break.
 
 Pin a version (`1.2.3`) on anything you depend on, and move it on purpose
 ([upgrading.md](upgrading.md)). `X.Y` follows patch releases of that minor version, and `X`
@@ -110,6 +111,46 @@ Every image:
   files in it;
 - answers `HEALTHCHECK` with `trackside healthcheck`, which asks the server's `/healthz`;
 - sets `TRACKSIDE_DATA_DIR=/data` and `TRACKSIDE_MUSIC_DIR=/music`.
+
+### Edge images of main
+
+Every push to `main` builds the three variants for amd64 and arm64, the same way as a release
+(signed, with SBOM and provenance), and tags them:
+
+| Variant | Follows `main` | One commit, never moves |
+|---|---|---|
+| standard | `edge` | `edge-<commit>`, such as `edge-4818ff9` |
+| slim | `edge-slim` | `edge-<commit>-slim` |
+| acquire | `edge-acquire` | `edge-<commit>-acquire` |
+
+`<commit>` is the first 7 characters of the commit hash. Edge builds never move `latest` or a
+version tag. Their `org.opencontainers.image.revision` label holds the full commit hash, and
+`org.opencontainers.image.version` reads like `0.1.0-edge.4818ff9`.
+
+`edge` is whatever `main` was a few minutes after the last push. Every commit there has passed
+the full checks, but nobody has run it yet: it can break, and it can change the database
+before a release does, so a later release can't open that database without a restore. Run it
+on a second server, or keep a backup you're ready to restore ([upgrading.md](upgrading.md#running-main)).
+
+To switch a Compose install to edge, set the tag in `.env`:
+
+```sh
+echo "TRACKSIDE_TAG=edge" >> .env
+# with compose.acquire.yaml: echo "TRACKSIDE_ACQUIRE_TAG=edge-acquire" >> .env
+docker compose pull && docker compose up -d
+```
+
+or set the image in your compose file:
+
+```yaml
+services:
+  trackside:
+    image: ghcr.io/slukedev/trackside:edge
+```
+
+and run `docker compose pull && docker compose up -d`. Remove `compose.build.yaml` from
+`COMPOSE_FILE` if you used it, or it builds the image instead of pulling it. Run the same two
+commands to update, and use an `edge-<commit>` tag to stay on one build.
 
 To check a signature:
 

@@ -100,9 +100,10 @@ Trackside can convert songs for phones on cellular and for formats Apple devices
 `slim` leaves ffmpeg out and plays every song as it is. `acquire` adds what the optional
 acquisition feature needs.
 
-`latest` is the newest release. To run `main`, build it on your machine with
-[`compose.build.yaml`](docs/ops/install.md#building-from-source-with-compose); it has the newest
-changes and may break.
+`latest` is the newest release. `edge` (and `edge-slim`, `edge-acquire`) follows `main`: it
+has the newest changes and may break ([edge images](docs/ops/install.md#edge-images-of-main)).
+You can also build `main` on your machine with
+[`compose.build.yaml`](docs/ops/install.md#building-from-source-with-compose).
 
 ## Running it
 
