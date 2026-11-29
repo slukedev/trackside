@@ -1762,6 +1762,12 @@ phone, with `trackside-sendspin`, and serves that player's audio as live HLS.
   after MA's first audio, and a player that starts once it holds a second of audio has half a
   second in hand. The media playlist blocks (`_HLS_msn`) until the segment asked for is out,
   so a player hears of each segment as it is published rather than on its next reload.
+- **Pause tail.** A `pause` for the relay speaker from the API marks its session for 5 s; when
+  MA's `stream/end` for it comes, the lossless epoch first publishes the complete segments
+  ending up to 4 s past the publication horizon (audio MA sent ahead, at most eight segments,
+  so the ended playlist still lists every one the phone has not loaded). The phone keeps its
+  buffer through the pause and plays this tail the moment it resumes, while MA starts again
+  from where the tail ends. Any other `stream/end` drops what was not published, as before.
 - **Memory.** MA never has more than `buffer_capacity` (1 MiB) outstanding. Pending audio is
   capped at 1.25 MiB and published segments at 1.5 MiB per session (oldest dropped, counted as
   a violation); the playlist window is twelve segments with six more kept for a player a

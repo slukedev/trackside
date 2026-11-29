@@ -3038,6 +3038,10 @@ are `409 conflict`, `details.reason = "relay_ended"`.
 - The media playlist offers blocking reloads (`#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES`):
   `index.m3u8?mt=...&_HLS_msn=n` answers once segment `n` is listed, after at most 3 s, and at
   once when `n` is more than two past the live edge.
+- A `pause` (or a `toggle` that pauses) sent to the relay speaker keeps the audio Music
+  Assistant already sent ahead: when its stream ends for that pause, up to 4 s more of it
+  (lossless only) is published before `#EXT-X-ENDLIST`, so the phone holds that much to play
+  on from at once when it resumes. A stream that ends otherwise publishes nothing more.
 
 ### 22.4 Events and the relay speaker (fixture `relay-speaker.json`)
 

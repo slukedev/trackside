@@ -1082,6 +1082,52 @@ async fn a_playing_relay_holds_a_stream_slot_until_it_pauses_or_ends() -> TestRe
 }
 
 #[tokio::test]
+async fn a_pause_from_the_phone_keeps_what_music_assistant_sent_ahead() -> TestResult {
+    let mut rig = rig(|_, _| {}).await?;
+    let key = rig.server.device_key("luke", "iphone").await?;
+    let session = open(&rig.server, &key).await?;
+    let id = session["id"].as_str().ok_or("id")?.to_owned();
+    let speaker = session["speaker_id"].as_str().ok_or("speaker")?.to_owned();
+    let path = format!("/relay/sessions/{id}");
+    let mut conn = join(&mut rig).await;
+    rig.server
+        .until(&key, &path, |_, s| s["state"] == "ready")
+        .await?;
+    let (header, frames) = tone::tone();
+    conn.start_stream(&header).await;
+    let start = conn.server_now_us() + 4_500_000 - 522_448;
+    tone::send_frames(&mut conn, start, &frames[..48]).await;
+    tone::send_frames(&mut conn, start + 48 * tone::FRAME_US, &frames[..48]).await;
+    let mt = rig.server.media_token(&key).await?;
+    let index = format!("/api/v1/relay/{id}/1/index.m3u8?mt={mt}");
+    rig.server
+        .until_media(&index, |g| g.text().contains("0.m4s"))
+        .await?;
+    let (status, body) = rig
+        .server
+        .call(
+            &key,
+            reqwest::Method::POST,
+            &format!("/speakers/{speaker}/playback"),
+            Some(json!({"action": "pause"})),
+        )
+        .await?;
+    assert_eq!(status, 202, "{body}");
+    conn.send("stream/end", json!({})).await;
+    let ended = rig
+        .server
+        .until_media(&index, |g| g.text().ends_with("#EXT-X-ENDLIST\n"))
+        .await?;
+    assert!(
+        ended.text().matches("#EXTINF").count() >= 7,
+        "{}",
+        ended.text()
+    );
+    rig.server.assistant.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_relay_over_the_users_stream_limit_pauses_music_assistant() -> TestResult {
     let mut rig = rig(|_, _| {}).await?;
     let key = rig.server.device_key("luke", "iphone").await?;

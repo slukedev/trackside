@@ -279,6 +279,18 @@ impl Relays {
         }
     }
 
+    /// A pause for the live relay on Music Assistant's `player` is on its way from its phone:
+    /// see [`RelaySession::keep_tail`].
+    pub(crate) fn keep_tail(&self, player: &str) {
+        let session = lock(&self.sessions)
+            .values()
+            .find(|m| m.player == player && !m.session.is_ended())
+            .map(|m| Arc::clone(&m.session));
+        if let Some(session) = session {
+            session.keep_tail();
+        }
+    }
+
     /// The Sendspin connection of the live relay on Music Assistant's `player`, in words.
     pub(crate) fn connection_of(&self, player: &str) -> Option<String> {
         let session = lock(&self.sessions)

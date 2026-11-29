@@ -214,6 +214,61 @@ async fn a_stream_end_pauses_and_ends_the_playlist() {
 }
 
 #[tokio::test]
+async fn a_pause_asked_here_keeps_the_audio_sent_ahead_for_the_phone_to_resume_from() {
+    let mut rig = rig(|_| {}).await;
+    let (session, mut conn) = playing(&mut rig).await;
+    let (_, frames) = tone();
+    // Ten seconds of audio, the first frame due at once: about 0.5 s of it is published and
+    // the rest waits, as Music Assistant sends it ahead.
+    let start = conn.server_now_us() + 4_500_000 - 522_448;
+    send_frames(&mut conn, start, &frames[..48]).await;
+    send_frames(&mut conn, start + 48 * FRAME_US, &frames[..48]).await;
+    eventually(|| {
+        session
+            .playlist_snapshot(1, None)
+            .unwrap_or_default()
+            .contains("0.m4s")
+    })
+    .await;
+    session.keep_tail();
+    conn.send("stream/end", json!({})).await;
+    eventually(|| session.info().state == SessionState::Paused).await;
+    let playlist = session
+        .media_playlist(1, None, None)
+        .await
+        .expect("playlist");
+    assert!(playlist.ends_with("#EXT-X-ENDLIST\n"), "{playlist}");
+    let segments = playlist.matches("#EXTINF").count();
+    assert!((7..=10).contains(&segments), "about 4 s more: {playlist}");
+    rig.cancel.cancel();
+}
+
+#[tokio::test]
+async fn a_pause_from_elsewhere_keeps_nothing_it_had_not_published() {
+    let mut rig = rig(|_| {}).await;
+    let (session, mut conn) = playing(&mut rig).await;
+    let (_, frames) = tone();
+    let start = conn.server_now_us() + 4_500_000 - 522_448;
+    send_frames(&mut conn, start, &frames[..48]).await;
+    send_frames(&mut conn, start + 48 * FRAME_US, &frames[..48]).await;
+    eventually(|| {
+        session
+            .playlist_snapshot(1, None)
+            .unwrap_or_default()
+            .contains("0.m4s")
+    })
+    .await;
+    conn.send("stream/end", json!({})).await;
+    eventually(|| session.info().state == SessionState::Paused).await;
+    let playlist = session
+        .media_playlist(1, None, None)
+        .await
+        .expect("playlist");
+    assert!(playlist.matches("#EXTINF").count() <= 2, "{playlist}");
+    rig.cancel.cancel();
+}
+
+#[tokio::test]
 async fn a_server_over_its_buffer_is_capped() {
     let mut rig = rig(|c| {
         c.pending_cap = 200_000;
