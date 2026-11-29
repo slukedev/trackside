@@ -50,7 +50,12 @@ starts at schema 7; there is nothing to upgrade from.
   `.rpm` packages with a hardened systemd unit, and templates for Unraid, TrueNAS, Synology and
   CasaOS. Linux and Docker only; macOS isn't supported yet.
 - `latest` is the newest release. To run `main`, `compose.build.yaml` builds the image from
-  source on your machine; no images are published between releases. Release images are
+  source on your machine; no images are published between releases.
+  `packaging/scripts/update-from-main.sh` installs or updates `main` (or any branch, tag or
+  commit) with one command: it builds inside Docker from the git URL, with no checkout on
+  disk, restarts the server, and then removes its builder, the build cache and the replaced
+  image, so only the new image is left. Every run compiles from scratch unless you pass
+  `--keep-cache`. Release images are
   signed by `images.yml` and carry SBOM and provenance attestations; release binaries and
   packages carry build provenance.
 - Speakers through Music Assistant (optional, off until you connect one under Speakers or

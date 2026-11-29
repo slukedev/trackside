@@ -4,8 +4,9 @@
 - The .deb and .rpm metadata in packaging/ matches what the server crate's manifest carries
   (cargo-deb and cargo-generate-rpm only read the crate manifest).
 - The Rust version the Dockerfile installs matches rust-toolchain.toml.
-- Every image reference in the Dockerfile and compose files is pinned by digest (except
-  Trackside's own, and the local name compose.build.yaml builds).
+- Every image reference in the Dockerfile, the compose files and update-from-main.sh's
+  BuildKit image is pinned by digest (except Trackside's own, and the local name
+  compose.build.yaml builds).
 
 Exit status 1 lists every problem. With --allow-missing-metadata, a manifest without the
 package tables is a warning instead (until the server crate adopts them).
@@ -48,11 +49,15 @@ def check_rust_version(problems):
         problems.append(f"Dockerfile RUST_VERSION {match.group(1)} differs from rust-toolchain.toml {channel}")
 
 
-IMAGE_LINE = re.compile(r"^\s*(?:ARG \w+_(?:IMAGE|BASE)=|image:\s*)(\S+)", re.MULTILINE)
+IMAGE_LINE = re.compile(r"^\s*(?:ARG \w+_(?:IMAGE|BASE)=|image:\s*|buildkit_image=)(\S+)", re.MULTILINE)
 
 
 def check_pins(problems):
-    files = [PACKAGING / "docker" / "Dockerfile", *sorted(PACKAGING.glob("compose*.yaml"))]
+    files = [
+        PACKAGING / "docker" / "Dockerfile",
+        *sorted(PACKAGING.glob("compose*.yaml")),
+        PACKAGING / "scripts" / "update-from-main.sh",
+    ]
     for path in files:
         for ref in IMAGE_LINE.findall(path.read_text()):
             # Our own images, and the name compose.build.yaml gives a local build.

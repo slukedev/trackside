@@ -25,20 +25,27 @@ whenever you want `main` between releases, build the image on your own machine.
 ## Building from source with Compose
 
 [`packaging/compose.build.yaml`](../../packaging/compose.build.yaml) layers on top of
-`compose.yaml` and replaces the published image with one Docker builds locally. Docker clones
-the repository from GitHub at the ref you choose and builds it with BuildKit; nothing is
-pulled from ghcr.io.
+`compose.yaml` and replaces the published image with one Docker builds locally. Docker fetches
+the repository from GitHub at the ref you choose, straight into BuildKit, and builds it there;
+nothing is cloned to your disk and nothing is pulled from ghcr.io.
 
 ```sh
 mkdir trackside && cd trackside
-curl -fsSLO https://raw.githubusercontent.com/slukedev/tracks-companion/main/packaging/compose.yaml
-curl -fsSLO https://raw.githubusercontent.com/slukedev/tracks-companion/main/packaging/compose.build.yaml
+curl -fsSLO https://raw.githubusercontent.com/slukedev/trackside/main/packaging/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/slukedev/trackside/main/packaging/compose.build.yaml
 echo "MUSIC_DIR=/path/to/your/music" > .env
 echo "COMPOSE_FILE=compose.yaml:compose.build.yaml" >> .env
-docker compose up -d --build
+curl -fsSL https://raw.githubusercontent.com/slukedev/trackside/main/packaging/scripts/update-from-main.sh | sh
 ```
 
-Two variables in `.env` choose what is built:
+The last line runs [`update-from-main.sh`](../../packaging/scripts/update-from-main.sh): it
+builds the image in a builder of its own, starts the server, then removes the builder with its
+whole cache, so only the image is left. Run the same line to update;
+[upgrading.md](upgrading.md#running-main) says what it does and what it removes, and has its
+options. Read it first: `main` may change the database before a release does.
+
+Two variables in `.env` choose what is built (the script's `--ref` and `--variant` override
+them for one run):
 
 | Variable | Default | Values |
 |---|---|---|
@@ -53,20 +60,20 @@ echo "COMPOSE_FILE=compose.yaml:compose.acquire.yaml:compose.build.yaml" >> .env
 echo "TRACKSIDE_BUILD_TARGET=acquire" >> .env
 ```
 
-The first build downloads a Rust toolchain image and compiles the server in release mode. It
-takes about 10 to 15 minutes on a 4-core x86 machine, and much longer on a Raspberry Pi or a
-small NAS (allow an hour or more). It needs about 10 GB of free disk, most of it build cache,
-and at least 2 GB of memory. Later builds reuse the toolchain and the Cargo caches, so they
-only recompile what changed. `docker builder prune` gives the cache space back, at the cost of
-a full build next time.
+Every build compiles the server in release mode from scratch, since the script keeps no cache.
+It takes about 10 to 15 minutes on a 4-core x86 machine, and much longer on a Raspberry Pi or
+a small NAS (allow an hour or more). While it runs it needs about 10 GB of free disk, most of
+it build cache that is removed at the end, and at least 2 GB of memory. With `--keep-cache`
+the builder and its cache stay, and later builds only recompile what changed.
 
-To update, run `docker compose up -d --build` again: Docker fetches the ref anew and restarts
-the server if the image changed. Read [upgrading.md](upgrading.md#building-from-main) first;
-`main` may change the database before a release does.
+`docker compose up -d --build` also builds from `compose.build.yaml`, with Docker's default
+builder instead. Its cache stays behind and makes later builds faster; `docker builder prune`
+gives the space back, and `docker image prune` removes the replaced image.
 
 The image a local build makes is the same as the published one, without the cosign signature
-and attestations. Its labels carry the ref (`source-main`) instead of a version;
-`trackside version` prints the version in `Cargo.toml`.
+and attestations. Its labels carry the ref (`source-main`) instead of a version and, when the script built it,
+the commit (`org.opencontainers.image.revision`); `trackside version` prints the version in
+`Cargo.toml`.
 
 ## Docker
 

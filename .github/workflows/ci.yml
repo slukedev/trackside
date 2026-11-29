@@ -96,7 +96,10 @@ jobs:
           sudo rm /usr/bin/trackside
       - name: Shell scripts
         working-directory: packaging
-        run: shellcheck docker/smoke-test.sh docker/image-tags.sh deb/scripts/postinst
+        run: |
+          shellcheck docker/smoke-test.sh docker/image-tags.sh deb/scripts/postinst \
+            scripts/update-from-main.sh scripts/update-from-main.test.sh
+          scripts/update-from-main.test.sh
       - name: Dependencies (cargo deny)
         run: cargo deny --locked check
 

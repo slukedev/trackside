@@ -25,8 +25,8 @@ machine: the first build takes about 10 to 15 minutes and needs about 10 GB of f
 
 ```sh
 mkdir trackside && cd trackside
-curl -fsSLO https://raw.githubusercontent.com/slukedev/tracks-companion/main/packaging/compose.yaml
-curl -fsSLO https://raw.githubusercontent.com/slukedev/tracks-companion/main/packaging/compose.build.yaml
+curl -fsSLO https://raw.githubusercontent.com/slukedev/trackside/main/packaging/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/slukedev/trackside/main/packaging/compose.build.yaml
 ```
 
 **2. Tell it where your music is, and to build from source**
@@ -42,12 +42,14 @@ Trackside mounts the folder read-only. Files and folders need to be readable by 
 **3. Build and start it**
 
 ```sh
-docker compose up -d --build
+curl -fsSL https://raw.githubusercontent.com/slukedev/trackside/main/packaging/scripts/update-from-main.sh | sh
 docker compose logs trackside
 ```
 
-To update later, run `docker compose up -d --build` again. Once a release is out, you can
-remove the `COMPOSE_FILE` line instead and pull the published `latest` image
+The script builds the image inside Docker from the source on GitHub (nothing is cloned to
+your disk), starts the server, then removes the build cache, so only the image is left. To
+update later, run the same command again. Once a release is out, you can remove the
+`COMPOSE_FILE` line instead and pull the published `latest` image
 ([install.md](docs/ops/install.md#building-from-source-with-compose)).
 
 The log shows a banner with a one-time setup token:
@@ -101,8 +103,9 @@ Trackside can convert songs for phones on cellular and for formats Apple devices
 acquisition feature needs.
 
 `latest` is the newest release. To run `main`, build it on your machine with
-[`compose.build.yaml`](docs/ops/install.md#building-from-source-with-compose); it has the newest
-changes and may break.
+[`compose.build.yaml`](docs/ops/install.md#building-from-source-with-compose) and
+[`update-from-main.sh`](docs/ops/upgrading.md#running-main); it has the newest changes and may
+break.
 
 ## Running it
 
