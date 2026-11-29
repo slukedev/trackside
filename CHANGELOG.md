@@ -49,9 +49,8 @@ starts at schema 7; there is nothing to upgrade from.
 - Images for amd64 and arm64 (`latest`, `slim`, `acquire`), static Linux binaries, `.deb` and
   `.rpm` packages with a hardened systemd unit, and templates for Unraid, TrueNAS, Synology and
   CasaOS. Linux and Docker only; macOS isn't supported yet.
-- `latest` is the newest release. Every push to `main` publishes `edge`, `edge-slim` and
-  `edge-acquire` images (and `edge-<commit>` to stay on one build), which may break; or
-  `compose.build.yaml` builds the image from source on your machine. Release images are
+- `latest` is the newest release. To run `main`, `compose.build.yaml` builds the image from
+  source on your machine; no images are published between releases. Release images are
   signed by `images.yml` and carry SBOM and provenance attestations; release binaries and
   packages carry build provenance.
 - Speakers through Music Assistant (optional, off until you connect one under Speakers or

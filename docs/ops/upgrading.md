@@ -26,7 +26,7 @@ Before:
 
 Upgrade:
 
-- [ ] Docker Compose: change `TRACKSIDE_TAG` in `.env` (or keep `latest` or `edge`), then
+- [ ] Docker Compose: change `TRACKSIDE_TAG` in `.env` (or keep `latest`), then
       `docker compose pull && docker compose up -d`.
 - [ ] Docker Compose with `compose.build.yaml`: change `TRACKSIDE_BUILD_REF` in `.env` if
       you pin one, then `docker compose up -d --build`.
@@ -68,30 +68,12 @@ again.
 
 If the release didn't change the database, just run the old version; no restore is needed.
 
-## Running main
+## Building from main
 
-Every commit on `main` has passed the full checks, but nobody has used it yet, and it may
-break or change the database before a release does. Run it on a second server, or with a
-backup you're ready to restore.
-
-### Edge images
-
-Every push to `main` publishes [edge images](install.md#edge-images-of-main): `edge`,
-`edge-slim` and `edge-acquire` follow `main`, and `edge-<commit>` (with the same suffixes)
-stays on one commit.
-
-- **Switch:** set `TRACKSIDE_TAG=edge` in `.env` (and `TRACKSIDE_ACQUIRE_TAG=edge-acquire`
-  with `compose.acquire.yaml`), or `image: ghcr.io/slukedev/trackside:edge` in your compose
-  file, then `docker compose pull && docker compose up -d`.
-- **Update:** `docker compose pull && docker compose up -d` again.
-- **Stay on one build:** use `edge-<commit>`, such as `edge-4818ff9`, and move it on purpose.
-- **Go back to a release:** set the tag back to `latest` or a version and pull. If `main` had
-  a newer database schema, restore a backup as in [Downgrading](#downgrading).
-
-### Building from main
-
-To build `main` (or any other ref) on your machine instead, use
-[`compose.build.yaml`](install.md#building-from-source-with-compose).
+No images are published between releases. To run `main`, build it on your machine with
+[`compose.build.yaml`](install.md#building-from-source-with-compose). Every commit on `main`
+has passed the full checks, but nobody has used it yet, and it may break. Run it on a second
+server, or with a backup you're ready to restore.
 
 - **Update:** `docker compose up -d --build`. Docker fetches `main` again and rebuilds only
   what changed, which usually takes a few minutes rather than the length of a first build.

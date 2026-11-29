@@ -1,10 +1,8 @@
 # Container images for ghcr.io/<owner>/trackside, in three variants: standard (no suffix),
 # slim and acquire.
 #
-# - Push to main (or running it by hand on main): builds an edge image of that commit the same
-#   way as a release, and tags it edge-<short hash> and edge (edge-<short hash>-slim and
-#   edge-slim, and so on). edge follows main and may break; it never moves latest or a version
-#   tag. A newer push cancels the edge build of an older one.
+# - Push to main: nothing. People running main build it themselves with
+#   packaging/compose.build.yaml.
 # - Pull request that changes packaging/: builds amd64 and smoke tests it, pushes nothing.
 # - Published GitHub release: builds natively on GitHub's x64 and arm64 runners, smoke tests
 #   both, then merges them into X.Y.Z, X.Y and X tags, plus latest when the release is GitHub's
@@ -22,17 +20,12 @@ on:
       - ".github/workflows/images.yml"
   release:
     types: [published]
-  push:
-    branches: [main]
-  workflow_dispatch:
 
 permissions:
   contents: read
 
-# Pushes to main and runs by hand share one group, so only the newest commit's edge build
-# runs and edge never moves back to an older commit.
 concurrency:
-  group: images-${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'edge' || format('{0}-{1}', github.event_name, github.event.pull_request.number || github.ref) }}
+  group: images-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name != 'release' }}
 
 defaults:
@@ -110,10 +103,9 @@ jobs:
             packaging/docker/smoke-test.sh "trackside-ci:$variant" "$variant"
           done
 
-  # Releases and edge builds of main: the same images, pushed by digest, then tagged below.
-  build:
-    name: Build and push (${{ matrix.arch }})
-    if: github.event_name != 'pull_request'
+  release-build:
+    name: Release build (${{ matrix.arch }})
+    if: github.event_name == 'release'
     strategy:
       matrix:
         include:
@@ -128,7 +120,6 @@ jobs:
       packages: write
     env:
       TAG: ${{ github.event.release.tag_name }}
-      EVENT: ${{ github.event_name }}
     steps:
       # GitHub's standard runners have about 14 GB free; a Rust release build plus Docker
       # layers can run out. Preinstalled toolchains this job doesn't use free about 20 GB more.
@@ -139,30 +130,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # kind is release or edge. It names the cache scopes too, so edge builds don't evict
-      # the layers a release reuses.
       - name: Image name and version
         id: meta
         run: |
+          [[ "$TAG" =~ ^trackside-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
+            echo "::error::release tag $TAG is not trackside-vX.Y.Z"; exit 1; }
+          version="${TAG#trackside-v}"
           cargo_version=$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-          if [[ "$EVENT" == release ]]; then
-            [[ "$TAG" =~ ^trackside-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || {
-              echo "::error::release tag $TAG is not trackside-vX.Y.Z"; exit 1; }
-            version="${TAG#trackside-v}"
-            [[ "$cargo_version" == "$version" ]] || {
-              echo "::error::Cargo.toml has version $cargo_version, the release is $version"; exit 1; }
-            kind=release
-          else
-            [[ "$GITHUB_REF" == refs/heads/main ]] || {
-              echo "::error::edge images are built from main only, not $GITHUB_REF"; exit 1; }
-            version="$cargo_version-edge.${GITHUB_SHA:0:7}"
-            kind=edge
-          fi
-          {
-            echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/trackside"
-            echo "version=$version"
-            echo "kind=$kind"
-          } >> "$GITHUB_OUTPUT"
+          [[ "$cargo_version" == "$version" ]] || {
+            echo "::error::Cargo.toml has version $cargo_version, the release is $version"; exit 1; }
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/trackside" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -179,8 +157,8 @@ jobs:
           target: slim
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ steps.meta.outputs.image }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ steps.meta.outputs.kind }}-slim-${{ matrix.arch }}
-          cache-to: type=gha,scope=${{ steps.meta.outputs.kind }}-slim-${{ matrix.arch }},mode=max
+          cache-from: type=gha,scope=release-slim-${{ matrix.arch }}
+          cache-to: type=gha,scope=release-slim-${{ matrix.arch }},mode=max
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
             REVISION=${{ github.sha }}
@@ -195,8 +173,8 @@ jobs:
           target: standard
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ steps.meta.outputs.image }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ steps.meta.outputs.kind }}-standard-${{ matrix.arch }}
-          cache-to: type=gha,scope=${{ steps.meta.outputs.kind }}-standard-${{ matrix.arch }},mode=max
+          cache-from: type=gha,scope=release-standard-${{ matrix.arch }}
+          cache-to: type=gha,scope=release-standard-${{ matrix.arch }},mode=max
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
             REVISION=${{ github.sha }}
@@ -211,8 +189,8 @@ jobs:
           target: acquire
           platforms: linux/${{ matrix.arch }}
           outputs: type=image,name=${{ steps.meta.outputs.image }},push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ steps.meta.outputs.kind }}-acquire-${{ matrix.arch }}
-          cache-to: type=gha,scope=${{ steps.meta.outputs.kind }}-acquire-${{ matrix.arch }},mode=max
+          cache-from: type=gha,scope=release-acquire-${{ matrix.arch }}
+          cache-to: type=gha,scope=release-acquire-${{ matrix.arch }},mode=max
           build-args: |
             VERSION=${{ steps.meta.outputs.version }}
             REVISION=${{ github.sha }}
@@ -240,9 +218,9 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  publish:
-    name: Tags
-    needs: [build]
+  release-publish:
+    name: Release tags
+    needs: [release-build]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -252,7 +230,6 @@ jobs:
     env:
       TAG: ${{ github.event.release.tag_name }}
       PRERELEASE: ${{ github.event.release.prerelease }}
-      EVENT: ${{ github.event_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -273,7 +250,6 @@ jobs:
       # line doesn't take it back.
       - name: Is this the latest release
         id: latest
-        if: github.event_name == 'release'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -290,16 +266,9 @@ jobs:
           LATEST: ${{ steps.latest.outputs.latest }}
         run: |
           export IMAGE="ghcr.io/${IMAGE_OWNER,,}/trackside"
-          if [[ "$EVENT" == release ]]; then
-            export VERSION="${TAG#trackside-v}"
-            tag_args=(release "$VERSION" "$LATEST")
-          else
-            cargo_version=$(python3 -I -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
-            export VERSION="$cargo_version-edge.${REVISION:0:7}"
-            tag_args=(edge "$REVISION")
-          fi
+          export VERSION="${TAG#trackside-v}"
           for variant in slim standard acquire; do
-            packaging/docker/image-tags.sh "$variant" "${tag_args[@]}" > "tags-$variant"
+            packaging/docker/image-tags.sh "$variant" release "$VERSION" "$LATEST" > "tags-$variant"
             packaging/docker/publish-manifest.sh "$variant" "tags-$variant" \
               "$(cat "digests/digests-amd64/$variant")" \
               "$(cat "digests/digests-arm64/$variant")" | tee -a "$GITHUB_STEP_SUMMARY"
