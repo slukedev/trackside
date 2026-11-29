@@ -454,6 +454,17 @@ impl Epoch {
     /// lead, has passed.
     /// Returns how many went out.
     pub fn publish_due(&mut self, timeline: &dyn Timeline) -> usize {
+        self.publish_ahead(timeline, 0)
+    }
+
+    /// Publishes, before the epoch ends for a pause the phone asked for, the complete segments
+    /// that end within `ahead_us` past what is due: audio Music Assistant already sent, for
+    /// the phone to play on from at once when it resumes. Returns how many went out.
+    pub fn publish_tail(&mut self, timeline: &dyn Timeline, ahead_us: i64) -> usize {
+        self.publish_ahead(timeline, ahead_us)
+    }
+
+    fn publish_ahead(&mut self, timeline: &dyn Timeline, ahead_us: i64) -> usize {
         let mut published = 0;
         if self.ended {
             return 0;
@@ -463,7 +474,7 @@ impl Epoch {
             let Some(local_end) = timeline.to_local(end) else {
                 break;
             };
-            if local_end - self.horizon_us() > now {
+            if local_end - self.horizon_us() - ahead_us > now {
                 break;
             }
             let frames: Vec<Frame> = self.frames.drain(..count).collect();
@@ -649,6 +660,23 @@ mod tests {
         let dropped = epoch.enforce_pending_cap(before / 2);
         assert!(dropped > 0);
         assert!(epoch.pending_bytes() <= before / 2);
+    }
+
+    #[test]
+    fn a_kept_tail_publishes_what_waits_up_to_its_length_and_no_more() {
+        let mut epoch = lossless();
+        epoch.push_flac(10_000_000, frames(60));
+        let clock = Fixed {
+            now: Cell::new(10_000_000 - 4_500_000 + 522_448),
+        };
+        assert_eq!(epoch.publish_due(&clock), 1);
+        // Two seconds more of what Music Assistant sent ahead: four segments of five frames.
+        assert_eq!(epoch.publish_tail(&clock, 2_000_000), 3);
+        let entries = epoch.entries();
+        assert_eq!(entries.len(), 4);
+        let length: f64 = entries.iter().map(|e| e.duration_secs).sum();
+        assert!(length <= 2.0 + 0.53, "{length}");
+        assert!(entries.iter().all(|e| e.program_date_ms.is_some()));
     }
 
     #[test]

@@ -24,6 +24,14 @@ use crate::{
 /// The encoder may sit on fed audio this long before the tier falls back.
 const MAX_ENCODER_LAG_US: i64 = 3_000_000;
 
+/// How much audio Music Assistant sent ahead a pause the phone asked for keeps, past what was
+/// published: enough to cover Music Assistant starting again on resume, and few enough
+/// segments that the ended playlist still lists every one the phone has not loaded.
+const KEPT_TAIL_US: i64 = 4_000_000;
+
+/// How long after [`RelaySession::keep_tail`] a `stream/end` counts as that pause.
+const KEEP_TAIL_FOR: Duration = Duration::from_secs(5);
+
 /// The parts of the relay configuration a session needs.
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
@@ -73,6 +81,8 @@ struct Inner {
     connected: bool,
     /// Why the Sendspin connection last dropped or failed, until it is up again.
     connect_error: Option<String>,
+    /// Until when a `stream/end` is the pause the phone asked for ([`RelaySession::keep_tail`]).
+    keep_tail_until: Option<Instant>,
 }
 
 struct Shared {
@@ -298,6 +308,21 @@ impl Shared {
         }
     }
 
+    /// On the `stream/end` of a pause the phone asked for, publishes the audio sent ahead.
+    fn publish_kept_tail(&self, inner: &mut Inner) {
+        if inner
+            .keep_tail_until
+            .take()
+            .is_some_and(|until| Instant::now() <= until)
+            && let Some(epoch) = inner
+                .current
+                .as_mut()
+                .filter(|e| !e.ended && e.tier == Tier::Lossless)
+        {
+            epoch.publish_tail(&ClockTimeline(&self.clock), KEPT_TAIL_US);
+        }
+    }
+
     fn on_event(self: &Arc<Self>, event: Event) {
         let mut inner = self.lock();
         if inner.ended.is_some() {
@@ -372,6 +397,7 @@ impl Shared {
                 }
             }
             Event::End => {
+                self.publish_kept_tail(&mut inner);
                 Self::end_epoch(&mut inner);
                 Self::set_state(&mut inner, SessionState::Paused);
             }
@@ -468,6 +494,7 @@ impl RelaySession {
             violations: 0,
             connected: false,
             connect_error: None,
+            keep_tail_until: None,
         };
         let (changed, _) = watch::channel(0);
         let placeholder = SessionInfo {
@@ -557,6 +584,14 @@ impl RelaySession {
             .flatten()
             .map(|e| e.pending_bytes() + e.published_bytes())
             .sum()
+    }
+
+    /// The phone asked for a pause: when Music Assistant ends the stream for it, the audio it
+    /// already sent ahead (lossless, a few seconds) is published before the playlist ends, so
+    /// the phone can play on from its buffer the moment it resumes. A `stream/end` that comes
+    /// otherwise publishes nothing more.
+    pub fn keep_tail(&self) {
+        self.shared.lock().keep_tail_until = Some(Instant::now() + KEEP_TAIL_FOR);
     }
 
     /// Counts as a fetch for the idle rules (the app is listening).

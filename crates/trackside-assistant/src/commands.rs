@@ -386,6 +386,15 @@ impl Inner {
                     PlaybackAction::Previous => (Capability::NextPrevious, "players/cmd/previous"),
                 };
                 need(speaker, needed)?;
+                let pauses = action == PlaybackAction::Pause
+                    || (action == PlaybackAction::Toggle
+                        && speaker
+                            .playback
+                            .as_ref()
+                            .is_some_and(|p| p.state == PlayState::Playing));
+                if pauses {
+                    self.relay.keep_tail(&target.player);
+                }
                 if expected.playback.is_some() {
                     with_playback(&mut expected, now, |p| {
                         p.state = match action {

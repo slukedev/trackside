@@ -13,6 +13,8 @@
 //!   passed. Audio a `stream/clear` with `from_timestamp` replaces is therefore never published.
 //! - The media playlist can block (`_HLS_msn`), so a player hears of each segment as it is
 //!   published instead of on its next reload.
+//! - A pause the phone asked for ([`RelaySession::keep_tail`]) publishes up to 4 s more of the
+//!   audio Music Assistant sent ahead before the playlist ends, for the phone to resume from.
 //! - Pending and published audio are capped in bytes per session, the playlist window is twelve
 //!   segments, and nothing is ever written to disk, cached or added to the library.
 //! - A session nobody fetches from while playing asks Music Assistant to pause; one paused or
