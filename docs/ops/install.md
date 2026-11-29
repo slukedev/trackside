@@ -25,9 +25,8 @@ whenever you want `main` between releases, build the image on your own machine.
 ## Building from source with Compose
 
 [`packaging/compose.build.yaml`](../../packaging/compose.build.yaml) layers on top of
-`compose.yaml` and replaces the published image with one Docker builds locally. Docker fetches
-the repository from GitHub at the ref you choose, straight into BuildKit, and builds it there;
-nothing is cloned to your disk and nothing is pulled from ghcr.io.
+`compose.yaml` and replaces the published image with one Docker builds locally from the
+source on GitHub, at the ref you choose; nothing is pulled from ghcr.io.
 
 ```sh
 mkdir trackside && cd trackside
@@ -39,10 +38,11 @@ curl -fsSL https://raw.githubusercontent.com/slukedev/trackside/main/packaging/s
 ```
 
 The last line runs [`update-from-main.sh`](../../packaging/scripts/update-from-main.sh): it
-builds the image in a builder of its own, starts the server, then removes the builder with its
-whole cache, so only the image is left. Run the same line to update;
-[upgrading.md](upgrading.md#running-main) says what it does and what it removes, and has its
-options. Read it first: `main` may change the database before a release does.
+downloads that commit's source to a temporary folder, builds the image with Docker, starts the
+server and waits for it to report healthy, going back to the previous image if it doesn't,
+then deletes the folder and older images. Run the same line to update;
+[upgrading.md](upgrading.md#running-main) says what it does, what it keeps on disk, and has
+its options. Read it first: `main` may change the database before a release does.
 
 Two variables in `.env` choose what is built (the script's `--ref` and `--variant` override
 them for one run):
@@ -60,15 +60,17 @@ echo "COMPOSE_FILE=compose.yaml:compose.acquire.yaml:compose.build.yaml" >> .env
 echo "TRACKSIDE_BUILD_TARGET=acquire" >> .env
 ```
 
-Every build compiles the server in release mode from scratch, since the script keeps no cache.
-It takes about 10 to 15 minutes on a 4-core x86 machine, and much longer on a Raspberry Pi or
-a small NAS (allow an hour or more). While it runs it needs about 10 GB of free disk, most of
-it build cache that is removed at the end, and at least 2 GB of memory. With `--keep-cache`
-the builder and its cache stay, and later builds only recompile what changed.
+The first build compiles the server and its dependencies in release mode: about 7 to 15
+minutes on a 4-core x86 machine, and much longer on a Raspberry Pi or a small NAS (allow an
+hour or more). It needs about 12 GB of free disk and at least 2 GB of memory. Docker keeps
+the compiled dependencies in its build cache, so later updates only compile Trackside's own
+crates, a little over 4 minutes on that x86 machine. The cache and the Rust build image take
+about 9 GB between updates; `update-from-main.sh --clean` gives that back
+([upgrading.md](upgrading.md#running-main)).
 
-`docker compose up -d --build` also builds from `compose.build.yaml`, with Docker's default
-builder instead. Its cache stays behind and makes later builds faster; `docker builder prune`
-gives the space back, and `docker image prune` removes the replaced image.
+`docker compose up -d --build` also builds from `compose.build.yaml`: Docker fetches the git
+URL itself and uses the same cache, but nothing checks the new server or cleans up after it;
+`docker image prune` removes the replaced image.
 
 The image a local build makes is the same as the published one, without the cosign signature
 and attestations. Its labels carry the ref (`source-main`) instead of a version and, when the script built it,

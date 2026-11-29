@@ -52,10 +52,15 @@ starts at schema 7; there is nothing to upgrade from.
 - `latest` is the newest release. To run `main`, `compose.build.yaml` builds the image from
   source on your machine; no images are published between releases.
   `packaging/scripts/update-from-main.sh` installs or updates `main` (or any branch, tag or
-  commit) with one command: it builds inside Docker from the git URL, with no checkout on
-  disk, restarts the server, and then removes its builder, the build cache and the replaced
-  image, so only the new image is left. Every run compiles from scratch unless you pass
-  `--keep-cache`. Release images are
+  commit) with one command: it downloads that commit's source to a temporary folder, builds
+  it with Docker, restarts the server, waits for it to report healthy and goes back to the
+  previous image (kept as `trackside:previous`) if it doesn't. Then it deletes the folder
+  and every older Trackside image. Docker keeps the compiled dependencies in its build cache,
+  so after the first build an update compiles only Trackside's own crates (a little over 4
+  minutes on a 4-core x86 machine, against 7 or more for a first build); cache entries an
+  update didn't use are removed, and `--clean` removes the rest. One update runs at a time,
+  and it stops before downloading anything when the disk is short. Release
+  images are
   signed by `images.yml` and carry SBOM and provenance attestations; release binaries and
   packages carry build provenance.
 - Speakers through Music Assistant (optional, off until you connect one under Speakers or

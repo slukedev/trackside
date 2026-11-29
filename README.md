@@ -19,7 +19,7 @@ backups it makes.
 
 You need Docker with Compose (Docker Desktop on a Mac or Windows, or Docker Engine on Linux)
 and a folder of music. There is no release yet, so Docker builds Trackside from `main` on your
-machine: the first build takes about 10 to 15 minutes and needs about 10 GB of free disk.
+machine: the first build takes about 7 to 15 minutes and needs about 12 GB of free disk.
 
 **1. Get the compose files**
 
@@ -46,9 +46,11 @@ curl -fsSL https://raw.githubusercontent.com/slukedev/trackside/main/packaging/s
 docker compose logs trackside
 ```
 
-The script builds the image inside Docker from the source on GitHub (nothing is cloned to
-your disk), starts the server, then removes the build cache, so only the image is left. To
-update later, run the same command again. Once a release is out, you can remove the
+The script downloads the source from GitHub to a temporary folder, builds the image with
+Docker, starts the server and checks it comes up healthy, then deletes the folder. To update
+later, run the same command again: Docker keeps the compiled dependencies, so an update takes
+about 4 to 5 minutes on the same machine, and goes back to the previous image by itself if
+the new one doesn't come up healthy. Once a release is out, you can remove the
 `COMPOSE_FILE` line instead and pull the published `latest` image
 ([install.md](docs/ops/install.md#building-from-source-with-compose)).
 

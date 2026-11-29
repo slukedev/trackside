@@ -33,28 +33,68 @@ ARG REVISION=unknown
 # Build: cross-compiles on the build machine's own architecture, so arm64 images need no
 # emulation. cargo-zigbuild links musl statically with zig as the C toolchain (SQLite and
 # ring have C parts).
+#
+# The dependencies compile in a layer of their own, from the manifests and Cargo.lock
+# alone, so Docker reuses it until they change and a build of a new commit only compiles
+# the workspace crates. Every stage and step here names trackside, which is how
+# update-from-main.sh --clean finds this build's cache.
 
-FROM --platform=$BUILDPLATFORM ${ZIGBUILD_IMAGE} AS build
+# The manifests, with an empty file in place of each crate's sources. Docker compares what
+# this stage makes by content, so the steps after it rebuild only when a manifest changes.
+FROM --platform=$BUILDPLATFORM ${ALPINE_IMAGE} AS trackside-recipe
+WORKDIR /src
+COPY . .
+RUN set -eu; \
+    stub() { \
+      mkdir -p "/trackside-recipe/$(dirname "$1")"; \
+      case "$1" in \
+        */lib.rs) : > "/trackside-recipe/$1" ;; \
+        *) echo 'fn main() {}' > "/trackside-recipe/$1" ;; \
+      esac; \
+    }; \
+    find . -name Cargo.toml -o -name Cargo.lock | while read -r manifest; do \
+      mkdir -p "/trackside-recipe/$(dirname "$manifest")"; \
+      cp "$manifest" "/trackside-recipe/$manifest"; \
+      dir=$(dirname "$manifest"); \
+      for src in src/lib.rs src/main.rs $(sed -n 's/^path *= *"\(.*\)"$/\1/p' "$manifest"); do \
+        if [ -f "$dir/$src" ]; then stub "$dir/$src"; fi; \
+      done; \
+    done
+
+FROM --platform=$BUILDPLATFORM ${ZIGBUILD_IMAGE} AS trackside-deps
 ARG RUST_VERSION
 ARG TARGETARCH
 ENV RUSTUP_TOOLCHAIN=${RUST_VERSION} \
     CARGO_TERM_COLOR=never \
     CARGO_INCREMENTAL=0
-RUN rustup toolchain install "${RUST_VERSION}" --profile minimal \
-      --target x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
 WORKDIR /src
-COPY . .
+COPY --from=trackside-recipe /trackside-recipe ./
 RUN --mount=type=cache,id=trackside-cargo-registry,target=/usr/local/cargo/registry \
     --mount=type=cache,id=trackside-cargo-git,target=/usr/local/cargo/git \
-    --mount=type=cache,id=trackside-target-${TARGETARCH},target=/src/target \
     set -eu; \
     case "${TARGETARCH}" in \
       amd64) target=x86_64-unknown-linux-musl ;; \
       arm64) target=aarch64-unknown-linux-musl ;; \
       *) echo "unsupported architecture: ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
+    echo "${target}" > /trackside-rust-target; \
+    rustup toolchain install "${RUST_VERSION}" --profile minimal --target "${target}"; \
+    cargo zigbuild --locked --release -p trackside-server --bin trackside --target "${target}"
+
+FROM trackside-deps AS trackside-compile
+COPY . .
+RUN --mount=type=cache,id=trackside-cargo-registry,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=trackside-cargo-git,target=/usr/local/cargo/git \
+    set -eu; \
+    target=$(cat /trackside-rust-target); \
+    # Cargo goes by file times, and the sources keep their commit's, which can be older than
+    # the empty crates compiled above: make every source newer, so all of them recompile.
+    find . -path ./target -prune -o -type f -exec touch {} +; \
     cargo zigbuild --locked --release -p trackside-server --bin trackside --target "${target}"; \
-    install -D -m 0755 "target/${target}/release/trackside" /out/usr/local/bin/trackside
+    install -D -m 0755 "target/${target}/release/trackside" /out/usr/local/bin/trackside; \
+    # The workspace's own build output is needed only for this binary; leaving it out keeps
+    # the cached step small.
+    rm -rf target
 
 # ---------------------------------------------------------------------------------------
 # Filesystem skeleton. Distroless has no shell, so the directories are made here. /data is
@@ -101,7 +141,7 @@ ARG VERSION
 ARG REVISION
 COPY --from=skeleton --chown=65532:65532 /out/data /data
 COPY --from=skeleton /out/music /music
-COPY --from=build /out/usr/local/bin/trackside /usr/local/bin/trackside
+COPY --from=trackside-compile /out/usr/local/bin/trackside /usr/local/bin/trackside
 ENV TRACKSIDE_DATA_DIR=/data \
     TRACKSIDE_MUSIC_DIR=/music
 USER 65532:65532
@@ -128,7 +168,7 @@ COPY --from=skeleton /out/music /music
 COPY --from=ffmpeg /ffmpeg /ffprobe /usr/local/bin/
 COPY --from=deno /deno /usr/local/bin/deno
 COPY --from=ytdlp /out/opt/yt-dlp /opt/yt-dlp
-COPY --from=build /out/usr/local/bin/trackside /usr/local/bin/trackside
+COPY --from=trackside-compile /out/usr/local/bin/trackside /usr/local/bin/trackside
 ENV TRACKSIDE_DATA_DIR=/data \
     TRACKSIDE_MUSIC_DIR=/music \
     PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/yt-dlp \
@@ -157,7 +197,7 @@ ARG REVISION
 COPY --from=skeleton --chown=65532:65532 /out/data /data
 COPY --from=skeleton /out/music /music
 COPY --from=ffmpeg /ffmpeg /ffprobe /usr/local/bin/
-COPY --from=build /out/usr/local/bin/trackside /usr/local/bin/trackside
+COPY --from=trackside-compile /out/usr/local/bin/trackside /usr/local/bin/trackside
 ENV TRACKSIDE_DATA_DIR=/data \
     TRACKSIDE_MUSIC_DIR=/music
 USER 65532:65532

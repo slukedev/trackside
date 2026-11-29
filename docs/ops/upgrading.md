@@ -83,25 +83,33 @@ Then install or update with one command, in the folder with `compose.yaml`:
 curl -fsSL https://raw.githubusercontent.com/slukedev/trackside/main/packaging/scripts/update-from-main.sh | sh
 ```
 
-What [`update-from-main.sh`](../../packaging/scripts/update-from-main.sh) does, in order:
+What [`update-from-main.sh`](../../packaging/scripts/update-from-main.sh) does, in six numbered
+stages:
 
-1. looks up the commit `main` points to now, so the build and the image's revision label are
-   that one commit;
-2. stops if the server already runs that commit and variant (then it only makes sure the
-   container is started);
-3. creates a BuildKit builder of its own, `trackside-build`, and builds the image in it from
-   the git URL. Docker fetches the source itself, so no checkout is left on your disk, and the
-   server keeps running during the build;
-4. removes the builder, which takes its whole build cache, every intermediate stage and the
-   fetched source with it, and the BuildKit image it ran on;
-5. recreates the container on the new image, with the same volumes and settings;
-6. removes the image it replaced (the previous local build, or the release image you
-   switched from) once no container uses it, and any untagged image left by earlier local
-   builds, which it finds by the `io.github.slukedev.trackside.build=local` label. It touches
-   no other image, builder or cache.
+1. **Look up** the commit `main` points to now, so the download, the build and the image's
+   revision label are that one commit. If the server already runs that commit and variant, it
+   only makes sure the container is started, and stops there.
+2. **Download** that commit's source from GitHub (`codeload.github.com`) into a temporary
+   folder, on whichever of `$TMPDIR`, `/var/tmp` and `/tmp` has the most room, and check the
+   archive is that commit. Before anything else it checks there is room: about 200 MB for the
+   source, and in Docker's own folder about 3 GB for an update, 12 GB for a first build.
+3. **Build** the image with Docker's own builder. The server keeps running meanwhile.
+4. **Start** the server on the new image, with the same volumes and settings. The image it
+   ran before stays, tagged `trackside:previous`.
+5. **Wait** for the new server to report healthy (the image's healthcheck calls `/healthz`),
+   for up to 3 minutes (`TRACKSIDE_HEALTH_TIMEOUT`, in seconds). If it reports unhealthy,
+   keeps restarting or runs out of time, the script prints its last log lines and **goes back
+   to `trackside:previous`** on its own, then removes the image that failed.
+6. **Clean up**: removes the temporary folder, and every Trackside image but the new one and
+   `trackside:previous`: older local builds and untagged ones (found by the
+   `io.github.slukedev.trackside.build=local` label), and a release image the server ran
+   before you switched to building, once it is two updates back. It touches no other image,
+   container or project.
 
-Afterwards the only thing the build leaves on disk is the new `trackside:local` image, next to
-your data volume, which is never touched. Run `docker images` and `docker buildx ls` to check.
+Only one update runs at a time in a folder: a second one stops with "another update is
+already running", and a lock left by one that was killed is taken over. Stopping an update
+with Ctrl-C before the new server has been checked puts the previous image back. The
+temporary folder and the lock (`.trackside-update.lock`) are always removed.
 
 Options, after `sh -s --` when piping (`... | sh -s -- --ref trackside-v1.2.0`):
 
@@ -110,27 +118,48 @@ Options, after `sh -s --` when piping (`... | sh -s -- --ref trackside-v1.2.0`):
 | `--ref <ref>` | build a branch, a release tag (`trackside-v1.2.0`) or a full commit hash instead of `TRACKSIDE_BUILD_REF` (default `main`) |
 | `--variant <name>` | `standard`, `slim` or `acquire` instead of `TRACKSIDE_BUILD_TARGET`; use `acquire` with `compose.acquire.yaml` |
 | `--dir <folder>` | the Compose folder, if not the current one |
-| `--keep-cache` | keep the builder and its cache, so the next update recompiles only what changed |
 | `--force` | rebuild even if the server already runs that commit |
+| `--clean` | remove Trackside's build cache, and nothing else, then stop; see below |
 
 The options apply to that run only. To keep a ref or a variant, set `TRACKSIDE_BUILD_REF` or
 `TRACKSIDE_BUILD_TARGET` in `.env`.
 
-**Build time.** With no cache kept, every update compiles the server from scratch, the same
-as a first build: about 10 to 15 minutes on a 4-core x86 machine, an hour or more on a
-Raspberry Pi or a small NAS, plus downloading the Rust toolchain image and the base images
-each time (they are removed again afterwards). It needs about 10 GB free and 2 GB of memory while it
-runs. With `--keep-cache` a later update takes a few minutes, but the builder keeps several
-GB of cache between updates; `docker buildx rm trackside-build` frees it, and the next run
-without `--keep-cache` removes it too.
+**Build time.** The first build compiles everything and downloads the Rust build image
+(about 1.5 GB): about 7 to 15 minutes on a 4-core x86 machine, an hour or more on a Raspberry
+Pi or a small NAS. Docker keeps what it compiled in its build cache, so a later update only
+compiles Trackside's own crates; the dependencies are compiled again only when `Cargo.lock`,
+a crate's manifest or the Rust version changes. Measured on a 4-core x86 machine: a first
+build in 7 minutes on a fast connection, an update after a change to `trackside-core` in a
+little over 4 minutes, almost all of it compiling. On a Raspberry Pi 4, expect an update to
+take roughly a quarter of the first build's time, 15 to 25 minutes. Allow 2 GB of memory
+either way.
 
-If the build fails, the server keeps running the old image, and the builder is removed all
-the same. The script needs Docker Compose 2.20 or later with the buildx plugin, and git or
-curl to look up the commit.
+**What stays on disk.** Between updates, measured for the standard variant on x86:
 
-`docker compose up -d --build` still works with `compose.build.yaml`. It builds with
-Docker's default builder, whose cache stays (`docker builder prune` frees it) and makes later
-builds faster, and leaves the replaced image untagged (`docker image prune` removes it).
+- the `trackside:local` and `trackside:previous` images, about 130 MB each to download, up
+  to 470 MB each on disk with Docker's containerd image store; they share most layers;
+- Trackside's build cache, about 2.6 GB: the Rust toolchain and the compiled dependencies
+  (2.0 GB, for each CPU architecture you build for), and the downloaded crates (0.3 GB);
+- the Rust build image the build starts from, `cargo-zigbuild`, 6.8 GB unpacked;
+- the other images the build copies from (ffmpeg, and for `acquire` Deno and yt-dlp), which
+  are also layers of the Trackside images.
+
+After each update the script removes Trackside's build cache entries that update did not use
+(the steps of older commits, dependencies compiled for an older `Cargo.lock`, a Rust build
+image from an older pin), so the cache doesn't grow from one update to the next. Nothing is
+left outside Docker. To give all of it back, run the script with `--clean`: it removes every
+build cache entry whose description in `docker buildx du --verbose` names `trackside`, and
+the Rust build image, and nothing else (another project that builds on `cargo-zigbuild`
+would download it again). The next update then downloads and compiles everything again.
+`docker builder prune` clears the rest of Docker's build cache, for every project.
+
+If the build fails, the server keeps running the old image. The script needs Docker Compose
+2.20 or later with the buildx plugin, curl and tar, and git or the GitHub API to look up the
+commit.
+
+`docker compose up -d --build` still works with `compose.build.yaml`: Docker then fetches the
+git URL itself and builds with the same cache, but there is no health check, no
+`trackside:previous` and no clean-up; `docker image prune` removes the replaced image.
 
 - **Stay on one build:** set `TRACKSIDE_BUILD_REF` in `.env` to a full commit hash, and move it
   on purpose.
