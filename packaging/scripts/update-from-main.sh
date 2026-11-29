@@ -333,7 +333,7 @@ in this folder and add it last to COMPOSE_FILE in .env, for example
   tmpbase="" best=0
   for d in "${TMPDIR:-/tmp}" /var/tmp /tmp; do
     case "$d" in /*) ;; *) continue ;; esac
-    [ -d "$d" ] && [ -w "$d" ] || continue
+    if [ ! -d "$d" ] || [ ! -w "$d" ]; then continue; fi
     free=$(free_kb "$d")
     if [ -n "$free" ] && [ "$free" -gt "$best" ]; then
       best=$free
@@ -495,8 +495,7 @@ remove_images() {
       for k in $keep; do
         case "$k" in "$id"* | "sha256:$id"*) kept=true ;; esac
       done
-      [ "$kept" = true ] && continue
-      image_in_use "$id" && continue
+      if [ "$kept" = true ] || image_in_use "$id"; then continue; fi
       say "Removing the older build $name"
       docker image rm "$name" > /dev/null 2>&1 || echo "    could not remove it; run: docker image rm $name" >&2
     done
@@ -519,7 +518,7 @@ remove_images() {
 
 # On exit: an update stopped while the new container was going in puts the previous one
 # back; the downloaded source and the lock are always removed.
-# shellcheck disable=SC2329 # the EXIT trap runs it.
+# shellcheck disable=SC2317,SC2329 # the EXIT trap runs it.
 finish() {
   status=$?
   trap - EXIT INT TERM
