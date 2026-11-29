@@ -36,6 +36,8 @@ const AUTH_CLOSE: u16 = 4001;
 const MAX_WS_MESSAGE: usize = 128 << 10;
 /// Unanswered `client/time` requests remembered, two bursts' worth.
 const MAX_ASKED: usize = 16;
+/// The longest group id kept; a longer one is ignored.
+const MAX_GROUP_ID: usize = 256;
 
 enum Command {
     Goodbye(GoodbyeReason, oneshot::Sender<()>),
@@ -854,12 +856,11 @@ impl<'a> Connection<'a> {
             "group/update" => {
                 let group: wire::GroupUpdate = wire::payload(envelope.payload)
                     .ok_or_else(|| Error::Protocol("malformed group/update".into()))?;
-                if b64::decode_id(&group.group_id).is_none() {
-                    return Err(Error::Protocol(
-                        "a group_id that is not 43 base64url characters".into(),
-                    ));
+                // The id only names the group, and Music Assistant's are not always the
+                // spec's 43 base64url characters: a malformed one must not cost the stream.
+                if !group.group_id.is_empty() && group.group_id.len() <= MAX_GROUP_ID {
+                    self.handler.handle(Event::Group(group));
                 }
-                self.handler.handle(Event::Group(group));
                 Ok(())
             }
             _ => Ok(()),

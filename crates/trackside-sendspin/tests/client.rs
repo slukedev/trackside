@@ -583,19 +583,23 @@ async fn a_garbled_transport_message_closes() {
 }
 
 #[tokio::test]
-async fn a_malformed_group_id_closes() {
+async fn a_group_id_outside_the_spec_keeps_the_connection() {
     let mut s = start().await;
     let mut conn = accept_authed(&mut s.server).await;
     conn.ready().await;
     conn.send(
         "group/update",
-        json!({"playback_state": "playing", "group_id": "nope", "group_name": "x"}),
+        json!({"playback_state": "playing", "group_id": "syncgroup_abc", "group_name": "x"}),
     )
     .await;
-    assert!(matches!(
-        disconnected(&mut s.events).await,
-        Error::Protocol(_)
-    ));
+    match next_event(&mut s.events, |e| {
+        matches!(e, Event::Group(_) | Event::Disconnected { .. })
+    })
+    .await
+    {
+        Event::Group(group) => assert_eq!(group.group_id, "syncgroup_abc"),
+        other => panic!("expected the group, got {other:?}"),
+    }
     s.cancel.cancel();
 }
 
