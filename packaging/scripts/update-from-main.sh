@@ -67,7 +67,7 @@ main() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --ref | --variant | --dir)
-        [ "$#" -ge 2 ] && [ -n "$2" ] || bad_usage "$1 needs a value"
+        if [ "$#" -lt 2 ] || [ -z "$2" ]; then bad_usage "$1 needs a value"; fi
         case "$1" in
           --ref) ref=$2 ;;
           --variant) variant=$2 ;;
