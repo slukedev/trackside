@@ -20,8 +20,12 @@ const AAC_FRAME: u32 = 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shape {
     /// The reported `output_delay_ms`, microseconds: audio is published that long before Music
-    /// Assistant's timestamp says it is audible.
+    /// Assistant's timestamp says it is audible...
     pub output_delay_us: i64,
+    /// ...and this much more. It must stay below `max(min_buffer_ms, required_lead_time_ms)`,
+    /// with room for the message to arrive, so audio a `stream/clear` with `from_timestamp`
+    /// removes was never published.
+    pub publish_lead_us: i64,
     /// A segment closes once it holds this much audio...
     pub segment_us: i64,
     /// ...and never grows past this, so every `EXTINF` rounds to the target duration.
@@ -30,7 +34,8 @@ pub struct Shape {
     pub window: usize,
     /// Segments kept after leaving the playlist, for a player a little behind.
     pub history: usize,
-    /// FLAC goes to the AAC encoder this long before its publication time. It must stay below
+    /// FLAC goes to the AAC encoder this long before Music Assistant's timestamp less the
+    /// output delay, ahead of `publish_lead_us` so the encoder has time. It must stay below
     /// `max(min_buffer_ms, required_lead_time_ms)`, so audio a `stream/clear` with
     /// `from_timestamp` removes was never encoded.
     pub encode_lead_us: i64,
@@ -40,10 +45,11 @@ impl Default for Shape {
     fn default() -> Self {
         Self {
             output_delay_us: 4_000_000,
-            segment_us: 1_000_000,
-            max_segment_us: 1_400_000,
-            window: 6,
-            history: 3,
+            publish_lead_us: 500_000,
+            segment_us: 500_000,
+            max_segment_us: 700_000,
+            window: 12,
+            history: 6,
             encode_lead_us: 800_000,
         }
     }
@@ -426,7 +432,7 @@ impl Epoch {
         let publish = self
             .next_segment()
             .and_then(|(_, _, end)| timeline.to_local(end))
-            .map(|local| local - self.shape.output_delay_us);
+            .map(|local| local - self.horizon_us());
         let feed = self.input.front().and_then(|front| {
             let end = front.ts + us(u64::from(front.samples), self.flac.sample_rate);
             timeline
@@ -439,7 +445,13 @@ impl Epoch {
         }
     }
 
-    /// Publishes every complete segment whose end, minus the output delay, has passed.
+    /// How far ahead of Music Assistant's timestamp audio is published.
+    fn horizon_us(&self) -> i64 {
+        self.shape.output_delay_us + self.shape.publish_lead_us
+    }
+
+    /// Publishes every complete segment whose end, minus the output delay and the publication
+    /// lead, has passed.
     /// Returns how many went out.
     pub fn publish_due(&mut self, timeline: &dyn Timeline) -> usize {
         let mut published = 0;
@@ -451,7 +463,7 @@ impl Epoch {
             let Some(local_end) = timeline.to_local(end) else {
                 break;
             };
-            if local_end - self.shape.output_delay_us > now {
+            if local_end - self.horizon_us() > now {
                 break;
             }
             let frames: Vec<Frame> = self.frames.drain(..count).collect();
@@ -535,27 +547,28 @@ mod tests {
     }
 
     #[test]
-    fn a_segment_waits_until_its_end_minus_the_output_delay() {
+    fn a_segment_waits_until_its_end_minus_the_output_delay_and_the_lead() {
         let mut epoch = lossless();
         epoch.push_flac(10_000_000, frames(20));
-        // Ten frames make 1.045 s; the first segment ends at 10_000_000 + 1_044_897.
-        let end = 10_000_000 + 1_044_897;
+        // Five frames make 0.522 s; the first segment ends at 10_000_000 + 522_448.
+        let end = 10_000_000 + 522_448;
+        let horizon = 4_000_000 + 500_000;
         let clock = Fixed {
-            now: Cell::new(end - 4_000_000 - 1),
+            now: Cell::new(end - horizon - 1),
         };
-        assert_eq!(epoch.next_deadline(&clock), Some(end - 4_000_000));
+        assert_eq!(epoch.next_deadline(&clock), Some(end - horizon));
         assert_eq!(epoch.publish_due(&clock), 0);
-        clock.now.set(end - 4_000_000);
+        clock.now.set(end - horizon);
         assert_eq!(epoch.publish_due(&clock), 1);
         let entries = epoch.entries();
         assert_eq!(entries.len(), 1);
-        assert!((entries[0].duration_secs - 1.044_897).abs() < 1e-6);
+        assert!((entries[0].duration_secs - 0.522_449).abs() < 1e-6);
     }
 
     #[test]
     fn an_incomplete_segment_is_never_published() {
         let mut epoch = lossless();
-        epoch.push_flac(0, frames(9));
+        epoch.push_flac(0, frames(4));
         let clock = Fixed {
             now: Cell::new(i64::MAX / 2),
         };
@@ -570,11 +583,11 @@ mod tests {
         let clock = Fixed {
             now: Cell::new(i64::MAX / 2),
         };
-        assert_eq!(epoch.publish_due(&clock), 3);
+        assert_eq!(epoch.publish_due(&clock), 6);
         let second = epoch.segment(1).expect("segment");
         let tfdt = second.windows(4).position(|w| w == b"tfdt").expect("tfdt") - 4;
         let time = u64::from_be_bytes(second[tfdt + 12..tfdt + 20].try_into().expect("time"));
-        assert_eq!(time, 46_080);
+        assert_eq!(time, 23_040);
     }
 
     #[test]
@@ -582,16 +595,16 @@ mod tests {
         let mut epoch = lossless();
         epoch.push_flac(0, frames(30));
         let clock = Fixed {
-            now: Cell::new(1_100_000 - 4_000_000),
+            now: Cell::new(600_000 - 4_500_000),
         };
         assert_eq!(epoch.publish_due(&clock), 1);
         let from = 15 * FRAME_US + 5;
         epoch.clear_from(from);
-        // Frames 10..15 stay; 15.. go. New audio from `from` is taken in, earlier audio is not.
+        // Frames 5..15 stay; 15.. go. New audio from `from` is taken in, earlier audio is not.
         assert_eq!(epoch.push_flac(from - 2 * FRAME_US, frames(1)), 1);
         assert_eq!(epoch.push_flac(from, frames(10)), 0);
         clock.now.set(i64::MAX / 2);
-        assert_eq!(epoch.publish_due(&clock), 1);
+        assert_eq!(epoch.publish_due(&clock), 4);
         assert_eq!(epoch.segment(1).map(|_| ()), Some(()));
     }
 
@@ -610,7 +623,7 @@ mod tests {
         };
         epoch.publish_due(&clock);
         for entry in epoch.entries() {
-            assert!(entry.duration_secs <= 1.4, "{entry:?}");
+            assert!(entry.duration_secs <= 0.7, "{entry:?}");
         }
     }
 
@@ -621,11 +634,11 @@ mod tests {
         let clock = Fixed {
             now: Cell::new(i64::MAX / 2),
         };
-        assert_eq!(epoch.publish_due(&clock), 20);
-        assert_eq!(epoch.entries().len(), 6);
-        assert!(epoch.segment(10).is_none());
-        assert!(epoch.segment(11).is_some());
-        assert!(epoch.playlist(None).contains("#EXT-X-MEDIA-SEQUENCE:14\n"));
+        assert_eq!(epoch.publish_due(&clock), 40);
+        assert_eq!(epoch.entries().len(), 12);
+        assert!(epoch.segment(21).is_none());
+        assert!(epoch.segment(22).is_some());
+        assert!(epoch.playlist(None).contains("#EXT-X-MEDIA-SEQUENCE:28\n"));
     }
 
     #[test]
@@ -667,7 +680,7 @@ mod tests {
         }
         assert!(epoch.init().is_some());
         clock.now.set(i64::MAX / 2);
-        assert_eq!(epoch.publish_due(&clock), 1);
+        assert_eq!(epoch.publish_due(&clock), 2);
         let segment = &epoch.segments[0];
         assert_eq!(segment.first_ts, 10_000_000);
         assert_eq!(segment.samples % 1024, 0);

@@ -3032,9 +3032,12 @@ are `409 conflict`, `details.reason = "relay_ended"`.
   answer; anything else is `404`. A new generation's playlist and init segment wait up to 8 s
   for audio; a segment one or two past the live edge waits up to 3 s; a segment that left the
   window is `404`. A player that gets `404` reloads `stream.hls`.
-- Segments are about 1 s (`#EXT-X-TARGETDURATION:1`), each with `#EXT-X-PROGRAM-DATE-TIME`
+- Segments are about 0.5 s (`#EXT-X-TARGETDURATION:1`), each with `#EXT-X-PROGRAM-DATE-TIME`
   (Music Assistant's timeline in wall-clock time, for lining up now playing with what is
-  audible); the window lists the newest 6.
+  audible); the window lists the newest 12.
+- The media playlist offers blocking reloads (`#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES`):
+  `index.m3u8?mt=...&_HLS_msn=n` answers once segment `n` is listed, after at most 3 s, and at
+  once when `n` is more than two past the live edge.
 
 ### 22.4 Events and the relay speaker (fixture `relay-speaker.json`)
 

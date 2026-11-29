@@ -1750,16 +1750,22 @@ phone, with `trackside-sendspin`, and serves that player's audio as live HLS.
   change opens an epoch with its own playlist URL, init segment and media sequence from 0; the
   previous playlist gets `#EXT-X-ENDLIST`. The app swaps to the new URL, so audio buffered from
   before a seek or skip never plays. Natural track changes send nothing (MA streams gaplessly).
-- **Publication rule.** A segment (about 1 s, at most 1.4 s) is published once it is complete
-  and its end, MA's timestamp mapped to the local clock by the Sendspin time filter, minus the
-  reported `output_delay_ms` (4000) has passed. The phone therefore holds at most about the
-  output delay of audio, and audio a `stream/clear` with `from_timestamp` replaces was never
-  published (the spec puts `from_timestamp` at least the lead plus the output delay ahead). The
-  cellular tier encodes 0.8 s ahead of publication, below MA's 1 s minimum lead.
+- **Publication rule.** A segment (about 0.5 s, at most 0.7 s) is published once it is
+  complete and its end, MA's timestamp mapped to the local clock by the Sendspin time filter,
+  minus the reported `output_delay_ms` (4000) and half the lead (0.5 s) has passed. The phone
+  therefore holds at most about the output delay and half a second of audio, and audio a
+  `stream/clear` with `from_timestamp` replaces was never published (the spec puts
+  `from_timestamp` at least the lead plus the output delay ahead; the other half second is room
+  for the message to arrive). The cellular tier feeds the encoder 0.8 s ahead of the output
+  delay, below MA's 1 s minimum lead, and publishes once ffmpeg has the segment out. MA starts
+  a stream the lead plus the output delay ahead, so the first segment is out about a second
+  after MA's first audio, and a player that starts once it holds a second of audio has half a
+  second in hand. The media playlist blocks (`_HLS_msn`) until the segment asked for is out,
+  so a player hears of each segment as it is published rather than on its next reload.
 - **Memory.** MA never has more than `buffer_capacity` (1 MiB) outstanding. Pending audio is
   capped at 1.25 MiB and published segments at 1.5 MiB per session (oldest dropped, counted as
-  a violation); the playlist window is six segments with three more kept for a player a little
-  behind. Nothing touches disk: segments live in memory and go with their epoch, ffmpeg reads
+  a violation); the playlist window is twelve segments with six more kept for a player a
+  little behind. Nothing touches disk: segments live in memory and go with their epoch, ffmpeg reads
   and writes pipes, and nothing is cached or added to the library.
 - **Backpressure.** The Sendspin connection task hands each message to the relay under a short
   lock and never waits on an HTTP client; readers wait on a `watch`. A slow phone falls out of

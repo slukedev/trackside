@@ -125,7 +125,10 @@ pub struct RelayOpened {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelayPart {
     Master,
-    Media,
+    /// `block`: a blocking reload (`_HLS_msn`) waits until that segment is listed.
+    Media {
+        block: Option<u64>,
+    },
     Init,
     Segment(u64),
 }
@@ -135,7 +138,7 @@ impl RelayPart {
     pub fn parse(name: &str) -> Option<Self> {
         match name {
             "master.m3u8" => Some(Self::Master),
-            "index.m3u8" => Some(Self::Media),
+            "index.m3u8" => Some(Self::Media { block: None }),
             "init.mp4" => Some(Self::Init),
             _ => {
                 let number = name.strip_suffix(".m4s")?;
@@ -151,7 +154,22 @@ impl RelayPart {
     }
 
     pub fn is_playlist(self) -> bool {
-        matches!(self, Self::Master | Self::Media)
+        matches!(self, Self::Master | Self::Media { .. })
+    }
+
+    /// The media playlist with the blocking reload the request's query asks for (`_HLS_msn`).
+    /// Anything else, and a query without it, stays as it is.
+    #[must_use]
+    pub fn with_query(self, query: &str) -> Self {
+        match self {
+            Self::Media { .. } => Self::Media {
+                block: query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("_HLS_msn="))
+                    .and_then(|n| n.parse().ok()),
+            },
+            other => other,
+        }
     }
 }
 
@@ -238,7 +256,22 @@ mod tests {
     #[test]
     fn part_names_parse() {
         assert_eq!(RelayPart::parse("master.m3u8"), Some(RelayPart::Master));
-        assert_eq!(RelayPart::parse("index.m3u8"), Some(RelayPart::Media));
+        assert_eq!(
+            RelayPart::parse("index.m3u8"),
+            Some(RelayPart::Media { block: None })
+        );
+        assert_eq!(
+            RelayPart::Media { block: None }.with_query("mt=t&_HLS_msn=12"),
+            RelayPart::Media { block: Some(12) }
+        );
+        assert_eq!(
+            RelayPart::Media { block: None }.with_query("mt=t&_HLS_msn=x"),
+            RelayPart::Media { block: None }
+        );
+        assert_eq!(
+            RelayPart::Segment(3).with_query("_HLS_msn=4"),
+            RelayPart::Segment(3)
+        );
         assert_eq!(RelayPart::parse("init.mp4"), Some(RelayPart::Init));
         assert_eq!(RelayPart::parse("14.m4s"), Some(RelayPart::Segment(14)));
         for bad in [

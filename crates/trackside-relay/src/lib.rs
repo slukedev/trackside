@@ -8,10 +8,12 @@
 //! - Every `stream/start`, `stream/clear` without `from_timestamp`, resume or tier change opens
 //!   a new epoch with its own playlist URL, init segment and media sequence; the app swaps to
 //!   it, so it never plays audio buffered from before a seek or skip.
-//! - A segment (about 1 s) is published once it is complete and its end, on Music Assistant's
-//!   timeline mapped to the local clock, minus the reported output delay has passed. Audio a
-//!   `stream/clear` with `from_timestamp` replaces is therefore never published.
-//! - Pending and published audio are capped in bytes per session, the playlist window is six
+//! - A segment (about 0.5 s) is published once it is complete and its end, on Music Assistant's
+//!   timeline mapped to the local clock, minus the reported output delay and half a second has
+//!   passed. Audio a `stream/clear` with `from_timestamp` replaces is therefore never published.
+//! - The media playlist can block (`_HLS_msn`), so a player hears of each segment as it is
+//!   published instead of on its next reload.
+//! - Pending and published audio are capped in bytes per session, the playlist window is twelve
 //!   segments, and nothing is ever written to disk, cached or added to the library.
 //! - A session nobody fetches from while playing asks Music Assistant to pause; one paused or
 //!   idle for ten minutes says goodbye and ends.

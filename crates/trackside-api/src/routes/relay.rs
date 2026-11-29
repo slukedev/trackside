@@ -276,7 +276,9 @@ async fn fetch(
     };
     let id = session_id(&id)?;
     let generation: u32 = generation.parse().map_err(|_| ApiError::not_found())?;
-    let part = RelayPart::parse(&file).ok_or_else(ApiError::not_found)?;
+    let part = RelayPart::parse(&file)
+        .ok_or_else(ApiError::not_found)?
+        .with_query(request.uri().query().unwrap_or_default());
     let query = media_token(request.uri());
     let response = match control
         .fetch(*device, &id, generation, part, &query)

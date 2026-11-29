@@ -10,7 +10,7 @@ use support::{FRAME_US, connect, eventually, request, rig, send_frames, tone};
 use trackside_relay::{EndReason, FetchError, RelayError, SessionState, Tier};
 
 #[tokio::test]
-async fn segments_appear_only_once_their_end_minus_the_output_delay_has_passed() {
+async fn segments_appear_only_once_their_end_minus_the_publication_horizon_has_passed() {
     let mut rig = rig(|c| c.first_segment_wait = Duration::from_millis(300)).await;
     let opened = rig
         .manager
@@ -32,8 +32,9 @@ async fn segments_appear_only_once_their_end_minus_the_output_delay_has_passed()
     let (header, frames) = tone();
     conn.start_stream(&header).await;
     assert!(early_master.await.expect("task").is_ok());
-    // The first segment (ten frames, 1.045 s) is audible 5 s from now: published at about 2 s.
-    let start = conn.server_now_us() + 1_000_000 + 4_000_000 - 1_044_897 + 1_000_000;
+    // The first segment (five frames, 0.522 s) ends 6.5 s from now: published at about 2 s,
+    // the output delay and half the lead ahead.
+    let start = conn.server_now_us() + 2_000_000 + 4_500_000 - 522_448;
     send_frames(&mut conn, start, &frames[..30]).await;
     eventually(|| session.info().generation == 1).await;
     let info = session.info();
@@ -44,7 +45,7 @@ async fn segments_appear_only_once_their_end_minus_the_output_delay_has_passed()
     );
 
     let early = session
-        .media_playlist(1, Some("mt=x"))
+        .media_playlist(1, Some("mt=x"), None)
         .await
         .expect("playlist");
     assert!(!early.contains("#EXTINF"), "{early}");
@@ -53,7 +54,7 @@ async fn segments_appear_only_once_their_end_minus_the_output_delay_has_passed()
     while !playlist.contains("#EXTINF") {
         tokio::time::sleep(Duration::from_millis(25)).await;
         playlist = session
-            .media_playlist(1, Some("mt=x"))
+            .media_playlist(1, Some("mt=x"), None)
             .await
             .expect("playlist");
     }
@@ -115,13 +116,52 @@ async fn a_clear_starts_a_new_epoch_and_ends_the_old_playlist() {
         session.info().hls.as_deref(),
         Some("/api/v1/relay/h-phone/2/master.m3u8")
     );
-    let old = session.media_playlist(1, None).await.expect("old epoch");
+    let old = session
+        .media_playlist(1, None, None)
+        .await
+        .expect("old epoch");
     assert!(old.ends_with("#EXT-X-ENDLIST\n"), "{old}");
     send_frames(&mut conn, now - 5_000_000, &frames[12..24]).await;
-    let new = session.media_playlist(2, None).await.expect("new epoch");
+    let new = session
+        .media_playlist(2, None, None)
+        .await
+        .expect("new epoch");
     assert!(new.contains("#EXT-X-MEDIA-SEQUENCE:0\n"), "{new}");
     assert!(new.contains("0.m4s"), "{new}");
     assert!(!new.contains("ENDLIST"));
+    rig.cancel.cancel();
+}
+
+#[tokio::test]
+async fn a_blocking_reload_answers_once_the_segment_asked_for_is_published() {
+    let mut rig = rig(|_| {}).await;
+    let (session, mut conn) = playing(&mut rig).await;
+    let (_, frames) = tone();
+    // Segment 0 is out almost at once; segment 1 ends 4.5 s plus 0.6 s from now, out in 0.6 s.
+    let start = conn.server_now_us() + 4_500_000 + 600_000 - 2 * 5 * FRAME_US;
+    send_frames(&mut conn, start, &frames[..15]).await;
+    eventually(|| {
+        session
+            .playlist_snapshot(1, None)
+            .unwrap_or_default()
+            .contains("0.m4s")
+    })
+    .await;
+    let asked_at = tokio::time::Instant::now();
+    let blocked = session
+        .media_playlist(1, None, Some(1))
+        .await
+        .expect("playlist");
+    let waited = asked_at.elapsed();
+    assert!(blocked.contains("1.m4s"), "{blocked}");
+    assert!(waited >= Duration::from_millis(300), "{waited:?}");
+    assert!(waited < Duration::from_secs(2), "{waited:?}");
+    // Far past the live edge it answers at once with what is there.
+    let far = session
+        .media_playlist(1, None, Some(9))
+        .await
+        .expect("playlist");
+    assert!(!far.contains("9.m4s"), "{far}");
     rig.cancel.cancel();
 }
 
@@ -164,7 +204,10 @@ async fn a_stream_end_pauses_and_ends_the_playlist() {
         Some("/api/v1/relay/h-phone/2/master.m3u8"),
         "paused, the URL is where the resume will play"
     );
-    let playlist = session.media_playlist(1, None).await.expect("playlist");
+    let playlist = session
+        .media_playlist(1, None, None)
+        .await
+        .expect("playlist");
     assert!(playlist.ends_with("#EXT-X-ENDLIST\n"), "{playlist}");
     assert_eq!(session.segment(1, 0).await, Err(FetchError::NotFound));
     rig.cancel.cancel();

@@ -697,14 +697,26 @@ impl RelaySession {
     }
 
     /// The live media playlist. Waits for the first segment of a new epoch, then answers
-    /// with whatever is there (possibly nothing yet, which players re-poll).
+    /// with whatever is there (possibly nothing yet, which players re-poll). With `block`
+    /// (`_HLS_msn`), a blocking reload: it waits until segment `block` is listed, for as long
+    /// as a segment past the live edge waits, and answers at once when `block` is more than
+    /// two past the edge.
     pub async fn media_playlist(
         &self,
         epoch: u32,
         query: Option<&str>,
+        block: Option<u64>,
     ) -> Result<String, FetchError> {
-        self.wait_for(epoch, self.shared.settings.first_segment_wait, |e, late| {
-            (late || e.has_segments() || e.ended).then(|| Ok(e.playlist(query)))
+        let Some(block) = block else {
+            return self
+                .wait_for(epoch, self.shared.settings.first_segment_wait, |e, late| {
+                    (late || e.has_segments() || e.ended).then(|| Ok(e.playlist(query)))
+                })
+                .await;
+        };
+        self.wait_for(epoch, self.shared.settings.segment_wait, |e, late| {
+            let next = e.next_sequence();
+            (late || e.ended || block < next || block > next + 2).then(|| Ok(e.playlist(query)))
         })
         .await
     }

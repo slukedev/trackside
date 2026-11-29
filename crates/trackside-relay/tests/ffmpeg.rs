@@ -102,10 +102,10 @@ fn the_lossless_tier_is_flac_in_fmp4_and_decodes_bit_exact() {
         ts += support::FRAME_US;
     }
     let published = epoch.publish_due(&Past);
-    assert_eq!(published, 5);
+    assert_eq!(published, 11);
     epoch.end();
     let dir = tempfile::tempdir().expect("tempdir");
-    let segments: Vec<_> = (0..5)
+    let segments: Vec<_> = (0..11)
         .map(|s| (s, epoch.segment(s).expect("segment")))
         .collect();
     write_epoch(
@@ -126,7 +126,7 @@ fn the_lossless_tier_is_flac_in_fmp4_and_decodes_bit_exact() {
     let source_file = dir.path().join("tone.flac");
     std::fs::write(&source_file, TONE).expect("write");
     let source = decode(&ffmpeg, &source_file);
-    assert_eq!(relayed.len(), 50 * 4608 * 4);
+    assert_eq!(relayed.len(), 55 * 4608 * 4);
     assert!(relayed == source[..relayed.len()], "decoded audio differs");
 }
 
@@ -150,15 +150,15 @@ async fn the_cellular_tier_is_aac_in_fmp4_and_plays_as_hls() {
     eventually(|| {
         session
             .playlist_snapshot(1, None)
-            .is_ok_and(|p| p.matches("#EXTINF").count() >= 4)
+            .is_ok_and(|p| p.matches("#EXTINF").count() >= 8)
     })
     .await;
     let master = session.master_playlist(1, None).await.expect("master");
     assert!(master.contains("CODECS=\"mp4a.40.2\""), "{master}");
     let init = session.init_segment(1).await.expect("init");
     let mut segments = Vec::new();
-    // ffmpeg keeps the last second or so until its input ends; four segments are out.
-    for sequence in 0..4 {
+    // ffmpeg keeps the last second or so until its input ends; eight segments are out.
+    for sequence in 0..8 {
         segments.push((
             sequence,
             session.segment(1, sequence).await.expect("segment"),
@@ -177,7 +177,7 @@ async fn the_cellular_tier_is_aac_in_fmp4_and_plays_as_hls() {
         .into_iter()
         .filter(|(s, _)| listed.contains(s))
         .collect();
-    let playlist = drop_unfetched(&playlist, 4);
+    let playlist = drop_unfetched(&playlist, 8);
     write_epoch(dir.path(), &master, &playlist, &init, &wanted);
 
     let streams = probe(&ffprobe, &dir.path().join("master.m3u8"));
@@ -245,7 +245,7 @@ async fn cellular_segments_are_encoded_in_time_for_their_publication() {
     let mut conn = connect(&mut rig.server).await;
     let (header, frames) = tone();
     conn.start_stream(&header).await;
-    // The first segment is due 1.5 s from now; its audio reaches the encoder 0.8 s before.
+    // The first segment is due 0.5 s from now; its audio reaches the encoder 0.3 s before.
     let start = conn.server_now_us() + 4_500_000;
     let sent = tokio::time::Instant::now();
     send_frames(&mut conn, start, &frames[..30]).await;

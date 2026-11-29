@@ -460,8 +460,8 @@ impl Relays {
                 .master_playlist(generation, query)
                 .await
                 .map(RelayBody::Playlist),
-            RelayPart::Media => session
-                .media_playlist(generation, query)
+            RelayPart::Media { block } => session
+                .media_playlist(generation, query, block)
                 .await
                 .map(RelayBody::Playlist),
             RelayPart::Init => session.init_segment(generation).await.map(RelayBody::Media),

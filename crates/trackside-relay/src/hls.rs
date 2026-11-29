@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-/// The playlist's `EXT-X-TARGETDURATION`. Segments are cut to stay at or under 1.4 s, so every
+/// The playlist's `EXT-X-TARGETDURATION`. Segments are cut to stay at or under 0.7 s, so every
 /// `EXTINF` rounds to at most this.
 pub const TARGET_DURATION: u32 = 1;
 
@@ -29,7 +29,9 @@ pub fn multivariant(codecs: &str, bandwidth: u32, query: Option<&str>) -> String
     )
 }
 
-/// The live media playlist. Without entries it lists nothing yet, which players re-poll.
+/// The live media playlist. Without entries it lists nothing yet, which players re-poll. It
+/// offers blocking reloads (`_HLS_msn`), so a player asks for the next segment's playlist at
+/// once and hears of it as it is published.
 pub fn media(entries: &[Entry], next_sequence: u64, ended: bool, query: Option<&str>) -> String {
     let q = suffix(query);
     let first = entries.first().map_or(next_sequence, |e| e.sequence);
@@ -38,6 +40,7 @@ pub fn media(entries: &[Entry], next_sequence: u64, ended: bool, query: Option<&
         out,
         "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:{TARGET_DURATION}\n\
          #EXT-X-MEDIA-SEQUENCE:{first}\n#EXT-X-INDEPENDENT-SEGMENTS\n\
+         #EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n\
          #EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n#EXT-X-MAP:URI=\"init.mp4{q}\"\n"
     );
     for entry in entries {
@@ -116,8 +119,8 @@ mod tests {
         assert_eq!(
             media(&entries, 6, true, Some("mt=t")),
             "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:4\n\
-             #EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n\
-             #EXT-X-MAP:URI=\"init.mp4?mt=t\"\n\
+             #EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES\n\
+             #EXT-X-START:TIME-OFFSET=0,PRECISE=YES\n#EXT-X-MAP:URI=\"init.mp4?mt=t\"\n\
              #EXT-X-PROGRAM-DATE-TIME:1970-01-01T00:00:00.000Z\n#EXTINF:1.045,\n4.m4s?mt=t\n\
              #EXTINF:0.500,\n5.m4s?mt=t\n#EXT-X-ENDLIST\n"
         );

@@ -84,16 +84,19 @@ impl RelayConfig {
         }
     }
 
-    /// The shape with the output delay and encoder lead derived from the timing, so the
-    /// publication rule matches what Music Assistant was told.
+    /// The shape with the output delay and the publication and encoder leads derived from the
+    /// timing, so the publication rule matches what Music Assistant was told.
     fn effective_shape(&self) -> Shape {
-        let lead_ms = self
-            .timing
-            .min_buffer_ms
-            .max(self.timing.required_lead_time_ms);
+        let lead_us = i64::from(
+            self.timing
+                .min_buffer_ms
+                .max(self.timing.required_lead_time_ms),
+        ) * 1000;
         Shape {
             output_delay_us: i64::from(self.timing.output_delay_ms.min(5000)) * 1000,
-            encode_lead_us: (i64::from(lead_ms) * 1000 - 200_000).max(0),
+            // Half the lead stays as room for a `stream/clear` to arrive before its cut is due.
+            publish_lead_us: lead_us / 2,
+            encode_lead_us: (lead_us - 200_000).max(0),
             ..self.shape
         }
     }
