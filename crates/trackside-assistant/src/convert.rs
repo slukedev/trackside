@@ -41,9 +41,10 @@ pub(crate) fn speaker_id(server_id: &str, player_id: &str) -> SpeakerId {
     SpeakerId::derive(server_id, player_id)
 }
 
-/// Players Trackside never shows: disabled, hidden in Music Assistant, or protocol-only.
+/// Players Trackside never shows: disabled, hidden in Music Assistant, protocol-only, or not
+/// a playback target (a display, visualizer, light, capture or remote-only client).
 pub(crate) fn visible(player: &Player) -> bool {
-    player.enabled && !player.hide_in_ui && player.player_type != PlayerType::Protocol
+    player.enabled && !player.hide_in_ui && player.player_type.plays_audio()
 }
 
 /// What a relay speaker offers while available (contract 3.3): no volume, mute, power or
@@ -434,7 +435,7 @@ impl View<'_> {
     pub fn speaker(&self, player: &Player, art: &mut ArtSeen) -> Speaker {
         let kind = match player.player_type {
             PlayerType::Group => SpeakerKind::Group,
-            PlayerType::StereoPair => SpeakerKind::StereoPair,
+            PlayerType::StereoPair | PlayerType::MultiChannel => SpeakerKind::StereoPair,
             PlayerType::Player => SpeakerKind::Speaker,
             _ => SpeakerKind::Unknown,
         };

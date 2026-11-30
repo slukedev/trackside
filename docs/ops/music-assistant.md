@@ -61,6 +61,23 @@ versions are refused with `incompatible`.
    first if you like: it connects once and says what it found.
 3. Save. The status turns `connected` within a few seconds, and your speakers appear in Tracks.
 
+**Whose token.** Music Assistant applies its own permissions to the user the token belongs
+to, and Trackside can do only what that user can:
+
+- **Speakers.** The user must be an admin, or a user with no player restrictions (Settings,
+  Users, the user, Players left empty). A user limited to some players gets "couldn't play
+  that" on every other speaker; only the phone's own relay player plays, because Music
+  Assistant always lets a client use its own player. The dashboard says when the user is
+  limited, and shows Music Assistant's own words for the last command it refused.
+- **Music services.** The user must be able to see each service. Music Assistant hides a
+  service set up by another user and kept private, or shared only with selected users, from
+  everyone else, admins included. Tracks then shows it as "Not Shared". Open the service in
+  Music Assistant (Settings, Providers) and share it with everyone, with members, or with
+  Trackside's user by name.
+
+The simplest setup is a token of an admin user, with every streaming service shared with
+everyone or with that user.
+
 Or set it in the configuration, which makes those fields read-only in the dashboard:
 
 ```toml
@@ -143,7 +160,9 @@ control them.
 | `incompatible` | Music Assistant is older than 2.10; upgrade it |
 | Registration `needs_admin` | the token belongs to a non-admin Music Assistant user; use an admin's token, or add the OpenSubsonic source by hand |
 | Registration `failed`, LAN address not reachable | Music Assistant cannot reach Trackside at the LAN address; set it under Speakers to an address Music Assistant can open |
-| Speakers missing | Music Assistant has not found them, or they are hidden or disabled there; check its Players settings. Speakers only Music Assistant's protocol layer uses are never listed |
+| Every speaker says "couldn't play that" while the phone's relay plays | the token's user is limited to some players (the dashboard warns, `user.warning`); use an admin's token or remove the user's player restrictions |
+| A service shows "Not Shared" in Tracks, or is missing | it is set up by another Music Assistant user and not shared with the token's user; share it in Music Assistant |
+| Speakers missing | Music Assistant has not found them, or they are hidden or disabled there; check its Players settings. Speakers only Music Assistant's protocol layer uses are never listed, nor displays, visualizers, lights, capture-only and remote-only clients |
 | Library songs do not play on speakers | the registration is not `registered`, or the service account cannot see that library |
 | Everything says "Speakers aren't available right now" | Trackside lost Music Assistant for more than 30 seconds; it reconnects by itself and speakers come back |
 

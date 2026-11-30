@@ -56,7 +56,8 @@ pub struct Client {
 }
 
 impl Client {
-    /// Starts connecting at once. `cancel` stops the client with goodbye `shutdown`.
+    /// Starts connecting at once. `cancel` stops the client with goodbye `restart`, so Music
+    /// Assistant keeps the player for a while for Trackside to come back to.
     pub fn start(config: Config, handler: Arc<dyn Handler>, cancel: CancellationToken) -> Self {
         Self::start_with_clock(config, handler, Clock::new(), cancel)
     }
@@ -525,6 +526,8 @@ struct Connection<'a> {
     asked: VecDeque<i64>,
     next_burst: Option<Instant>,
     synced_reported: bool,
+    /// The latest `client/state` said `available: false`.
+    unavailable_sent: bool,
     last_seen: Instant,
     next_ping: Instant,
 }
@@ -569,6 +572,7 @@ impl<'a> Connection<'a> {
             asked: VecDeque::new(),
             next_burst: None,
             synced_reported: false,
+            unavailable_sent: false,
             last_seen: now,
             next_ping: now + config.ping_interval,
         }
@@ -584,7 +588,7 @@ impl<'a> Connection<'a> {
             let flow = tokio::select! {
                 biased;
                 () = cancel.cancelled() => {
-                    self.goodbye(GoodbyeReason::Shutdown).await;
+                    self.goodbye(GoodbyeReason::Restart).await;
                     Flow::Stop(Ended::Goodbye)
                 }
                 command = commands.recv() => match command {
@@ -598,7 +602,7 @@ impl<'a> Connection<'a> {
                         Flow::Stop(Ended::Reconnect)
                     }
                     None => {
-                        self.goodbye(GoodbyeReason::Shutdown).await;
+                        self.goodbye(GoodbyeReason::Restart).await;
                         Flow::Stop(Ended::Goodbye)
                     }
                 },
@@ -705,15 +709,22 @@ impl<'a> Connection<'a> {
             self.synced_reported = true;
             self.handler.handle(Event::Synced);
         }
+        // A state sent before the clock was synced said unavailable; this one says it is.
+        if self.unavailable_sent {
+            self.state_due = true;
+        }
     }
 
     async fn send_state_if_due(&mut self) -> Result<(), Error> {
-        // The server holds the player back until this arrives (and a strict one for good), so
-        // it does not wait for the clock: nothing in it depends on the time.
+        // The server holds the player back until a state arrives (and a strict one for good),
+        // so the first goes out at once, unavailable until the clock is synced (spec): the
+        // server sends no stream/start until the player says it is available.
         if self.state_due && self.player && !self.rehandshaking {
             self.state_due = false;
+            let available = self.clock.is_synced();
+            self.unavailable_sent = !available;
             return self
-                .send_json(&wire::client_state(self.config.timing))
+                .send_json(&wire::client_state(self.config.timing, available))
                 .await;
         }
         Ok(())
@@ -749,11 +760,13 @@ impl<'a> Connection<'a> {
 
     async fn on_message(&mut self, message: frame::Message) -> Result<(), Error> {
         match message.id {
-            frame::JSON => {
-                let envelope = wire::parse_envelope(&message.body)
-                    .ok_or_else(|| Error::Protocol("a JSON message that is not one".into()))?;
-                self.on_json(envelope).await
-            }
+            frame::JSON => match wire::parse_envelope(&message.body) {
+                Some(envelope) => self.on_json(envelope).await,
+                None => {
+                    skipped("a JSON message that is not one");
+                    Ok(())
+                }
+            },
             frame::AUDIO => {
                 let chunk = AudioChunk::parse(&message.body)?;
                 if self.streaming && self.player && self.playback && !self.rehandshaking {
@@ -776,54 +789,12 @@ impl<'a> Connection<'a> {
             return Ok(());
         }
         match envelope.kind.as_str() {
-            "server/time" => {
-                let Some(reply) = wire::payload::<wire::ServerTime>(envelope.payload) else {
-                    return Err(Error::Protocol("malformed server/time".into()));
-                };
-                let received = self.clock.now_us();
-                let Some(asked) = self
-                    .asked
-                    .iter()
-                    .position(|t1| *t1 == reply.client_transmitted)
-                else {
-                    return Ok(());
-                };
-                self.asked.remove(asked);
-                let exchange = Exchange {
-                    client_transmitted: reply.client_transmitted,
-                    server_received: reply.server_received,
-                    server_transmitted: reply.server_transmitted,
-                    client_received: received,
-                };
-                let usable = exchange.max_error() > 0;
-                let Some(burst) = self.burst.as_mut() else {
-                    // A reply past its wait, after its burst ended: still a measurement, and
-                    // the only one while the server answers slower than the wait.
-                    if usable && !self.clock.is_synced() {
-                        self.clock.update(&exchange);
-                        self.report_synced();
-                    }
-                    return Ok(());
-                };
-                if usable
-                    && burst
-                        .best
-                        .is_none_or(|best| exchange.max_error() < best.max_error())
-                {
-                    burst.best = Some(exchange);
-                }
-                if burst
-                    .waiting
-                    .is_some_and(|(t1, _)| t1 == reply.client_transmitted)
-                {
-                    burst.waiting = None;
-                    return self.advance_time_sync().await;
-                }
-                Ok(())
-            }
+            "server/time" => self.on_server_time(envelope).await,
             "stream/start" => {
-                let start: wire::StreamStart = wire::payload(envelope.payload)
-                    .ok_or_else(|| Error::Protocol("malformed stream/start".into()))?;
+                let Some(start) = wire::payload::<wire::StreamStart>(envelope.payload) else {
+                    skipped("stream/start");
+                    return Ok(());
+                };
                 if let Some(format) = start.player
                     && self.player
                     && self.playback
@@ -835,8 +806,10 @@ impl<'a> Connection<'a> {
                 Ok(())
             }
             "stream/clear" => {
-                let clear: wire::StreamClear = wire::payload(envelope.payload)
-                    .ok_or_else(|| Error::Protocol("malformed stream/clear".into()))?;
+                let Some(clear) = wire::payload::<wire::StreamClear>(envelope.payload) else {
+                    skipped("stream/clear");
+                    return Ok(());
+                };
                 if self.streaming && wire::targets_player(clear.roles.as_deref()) {
                     self.handler.handle(Event::Clear {
                         from_timestamp: clear.from_timestamp,
@@ -845,8 +818,10 @@ impl<'a> Connection<'a> {
                 Ok(())
             }
             "stream/end" => {
-                let end: wire::StreamEnd = wire::payload(envelope.payload)
-                    .ok_or_else(|| Error::Protocol("malformed stream/end".into()))?;
+                let Some(end) = wire::payload::<wire::StreamEnd>(envelope.payload) else {
+                    skipped("stream/end");
+                    return Ok(());
+                };
                 if self.streaming && wire::targets_player(end.roles.as_deref()) {
                     self.streaming = false;
                     self.handler.handle(Event::End);
@@ -854,8 +829,10 @@ impl<'a> Connection<'a> {
                 Ok(())
             }
             "group/update" => {
-                let group: wire::GroupUpdate = wire::payload(envelope.payload)
-                    .ok_or_else(|| Error::Protocol("malformed group/update".into()))?;
+                let Some(group) = wire::payload::<wire::GroupUpdate>(envelope.payload) else {
+                    skipped("group/update");
+                    return Ok(());
+                };
                 // The id only names the group, and Music Assistant's are not always the
                 // spec's 43 base64url characters: a malformed one must not cost the stream.
                 if !group.group_id.is_empty() && group.group_id.len() <= MAX_GROUP_ID {
@@ -865,6 +842,54 @@ impl<'a> Connection<'a> {
             }
             _ => Ok(()),
         }
+    }
+
+    async fn on_server_time(&mut self, envelope: Envelope) -> Result<(), Error> {
+        let Some(reply) = wire::payload::<wire::ServerTime>(envelope.payload) else {
+            skipped("server/time");
+            return Ok(());
+        };
+        let received = self.clock.now_us();
+        let Some(asked) = self
+            .asked
+            .iter()
+            .position(|t1| *t1 == reply.client_transmitted)
+        else {
+            return Ok(());
+        };
+        self.asked.remove(asked);
+        let exchange = Exchange {
+            client_transmitted: reply.client_transmitted,
+            server_received: reply.server_received,
+            server_transmitted: reply.server_transmitted,
+            client_received: received,
+        };
+        let usable = exchange.max_error() > 0;
+        let Some(burst) = self.burst.as_mut() else {
+            // A reply past its wait, after its burst ended: still a measurement, and
+            // the only one while the server answers slower than the wait.
+            if usable && !self.clock.is_synced() {
+                self.clock.update(&exchange);
+                self.report_synced();
+                return self.send_state_if_due().await;
+            }
+            return Ok(());
+        };
+        if usable
+            && burst
+                .best
+                .is_none_or(|best| exchange.max_error() < best.max_error())
+        {
+            burst.best = Some(exchange);
+        }
+        if burst
+            .waiting
+            .is_some_and(|(t1, _)| t1 == reply.client_transmitted)
+        {
+            burst.waiting = None;
+            return self.advance_time_sync().await;
+        }
+        Ok(())
     }
 
     async fn on_activate(&mut self, envelope: Envelope) -> Result<(), Error> {
@@ -927,4 +952,10 @@ impl<'a> Connection<'a> {
         }
         Ok(())
     }
+}
+
+/// A known message that does not parse is skipped, as aiosendspin's own client does: one bad
+/// message must not cost the stream.
+fn skipped(kind: &str) {
+    tracing::debug!(kind, "skipped a malformed Sendspin message");
 }

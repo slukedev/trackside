@@ -1697,3 +1697,212 @@ impl Server {
         }
     }
 }
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one Music Assistant dev session, step by step"
+)]
+async fn music_assistant_dev_queues_groups_and_refusals() -> TestResult {
+    let mut dev = model();
+    dev.queues[0]["is_dynamic"] = json!(true);
+    // Only playback targets are speakers; a stereo pair as dev sends it is one.
+    let mut display = player("lounge-display", "Lounge Display", "sendspin--S");
+    display["type"] = json!("display");
+    let mut pair = player("pair-1", "Bedroom Pair", "sonos--Kq2m8VbR");
+    pair["type"] = json!("multi_channel");
+    dev.players.extend([display, pair]);
+    dev.queues.push(queue("pair-1"));
+    dev.failures.insert(
+        String::from("player_queues/repeat"),
+        (
+            12,
+            String::from("Cannot change repeat while the queue is in dynamic mode"),
+        ),
+    );
+    let server = start().await?;
+    let fake = FakeAssistant::start(dev).await;
+    let cookie = server.setup_admin().await?;
+    server.connect(&cookie, &fake).await?;
+    registered(&server, &cookie).await?;
+    let key = server.device_key("luke", "phone").await?;
+    let list = server
+        .until(&key, "/speakers", |_, b| {
+            b["speakers"].as_array().is_some_and(|s| s.len() == 3)
+        })
+        .await?;
+    assert_eq!(speaker_id(&list, "Lounge Display"), "");
+    let bedroom = list["speakers"]
+        .as_array()
+        .and_then(|s| s.iter().find(|s| s["name"] == "Bedroom Pair"))
+        .ok_or("pair")?;
+    assert_eq!(bedroom["kind"], "stereo_pair");
+    let kitchen = speaker_id(&list, "Kitchen");
+    let living = speaker_id(&list, "Living Room");
+    let mut events = Events::open(&server, &key).await?;
+
+    // A dynamic queue refuses shuffle and repeat: shuffle goes with the play, and the refused
+    // repeat after it does not cost the play.
+    let song = server.song.as_str();
+    let (status, accepted) = server
+        .call(
+            &key,
+            reqwest::Method::POST,
+            &format!("/speakers/{kitchen}/play"),
+            Some(json!({"items": [{"song_id": song}], "shuffle": true, "repeat": "all"})),
+        )
+        .await?;
+    assert_eq!(status, 202, "{accepted}");
+    let outcome = events
+        .outcome_of(accepted["command_id"].as_str().unwrap_or_default())
+        .await?;
+    assert_eq!(outcome["outcome"], "done", "{outcome}");
+    let media = fake.received_named("player_queues/play_media");
+    assert_eq!(media[0].args["shuffle"], true);
+    assert_eq!(fake.received_named("player_queues/shuffle"), []);
+    let order: Vec<String> = fake
+        .received()
+        .into_iter()
+        .map(|r| r.command)
+        .filter(|c| {
+            [
+                "player_queues/shuffle",
+                "player_queues/play_media",
+                "player_queues/repeat",
+            ]
+            .contains(&c.as_str())
+        })
+        .collect();
+    assert_eq!(order, ["player_queues/play_media", "player_queues/repeat"]);
+
+    // Grouping names Music Assistant's players, not Trackside's ids.
+    let (status, accepted) = server
+        .call(
+            &key,
+            reqwest::Method::PUT,
+            &format!("/speakers/{kitchen}/members"),
+            Some(json!({"member_ids": [living]})),
+        )
+        .await?;
+    assert_eq!(status, 202, "{accepted}");
+    let grouped = fake.wait_for("players/cmd/set_members", 1).await;
+    assert_eq!(grouped[0].args["target_player"], "sonos-kitchen");
+    assert_eq!(
+        grouped[0].args["player_ids_to_add"],
+        json!(["sonos-living"])
+    );
+
+    // A speaker Trackside's user may not use says so, with Music Assistant's words on the
+    // dashboard and a note about the user.
+    fake.with(|m| {
+        m.failures.insert(
+            String::from("player_queues/play_media"),
+            (
+                22,
+                String::from("trackside does not have access to player sonos-living"),
+            ),
+        );
+    });
+    let (status, accepted) = server
+        .call(
+            &key,
+            reqwest::Method::POST,
+            &format!("/speakers/{living}/play"),
+            Some(json!({"items": [{"song_id": song}]})),
+        )
+        .await?;
+    assert_eq!(status, 202, "{accepted}");
+    let outcome = events
+        .outcome_of(accepted["command_id"].as_str().unwrap_or_default())
+        .await?;
+    assert_eq!(outcome["outcome"], "failed");
+    assert_eq!(outcome["error"]["code"], "command_failed");
+    assert_eq!(outcome["error"]["reason"], "speaker_not_allowed");
+    let status = server
+        .until_admin(&cookie, "/music-assistant", |b| {
+            b["speaker_failure"].is_object()
+        })
+        .await?;
+    assert_eq!(status["speaker_failure"]["speaker"], "Living Room");
+    assert!(
+        status["speaker_failure"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("error 22") && m.contains("does not have access")),
+        "{status}"
+    );
+    assert!(
+        status["user"]["warning"]
+            .as_str()
+            .is_some_and(|w| w.contains("admin")),
+        "{status}"
+    );
+    server.assistant.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_transfer_plays_on_and_can_keep_playing_here() -> TestResult {
+    let mut playing = model();
+    playing.players[0]["playback_state"] = json!("playing");
+    playing.players[0]["state"] = json!("playing");
+    playing.queues[0]["state"] = json!("playing");
+    playing.queues[0]["items"] = json!(2);
+    playing.queues[0]["current_index"] = json!(1);
+    playing.queues[0]["current_item"] = json!({"queue_id": "sonos-kitchen",
+                                               "queue_item_id": "q1", "name": "Song 1"});
+    playing.queue_items.insert(
+        String::from("sonos-kitchen"),
+        (0..2)
+            .map(|n| {
+                json!({"queue_id": "sonos-kitchen", "queue_item_id": format!("q{n}"),
+                       "name": format!("Song {n}"),
+                       "media_item": {"item_id": format!("t{n}"), "provider": "spotify--Xb4LkP2q",
+                                      "name": format!("Song {n}"), "media_type": "track",
+                                      "uri": format!("spotify--Xb4LkP2q://track/t{n}")}})
+            })
+            .collect(),
+    );
+    let server = start().await?;
+    let fake = FakeAssistant::start(playing).await;
+    let cookie = server.setup_admin().await?;
+    server.connect(&cookie, &fake).await?;
+    let key = server.device_key("luke", "phone").await?;
+    let list = server
+        .until(&key, "/speakers", |_, b| {
+            b["speakers"].as_array().is_some_and(|s| s.len() == 2)
+        })
+        .await?;
+    let kitchen = speaker_id(&list, "Kitchen");
+    let living = speaker_id(&list, "Living Room");
+    let (status, accepted) = server
+        .call(
+            &key,
+            reqwest::Method::POST,
+            &format!("/speakers/{kitchen}/transfer"),
+            Some(json!({"to": living, "keep_playing_here": true})),
+        )
+        .await?;
+    assert_eq!(status, 202, "{accepted}");
+    let moved = fake.wait_for("player_queues/transfer", 1).await;
+    assert_eq!(
+        moved[0].args,
+        json!({"source_queue_id": "sonos-kitchen", "target_queue_id": "sonos-living",
+               "auto_play": true})
+    );
+    // Music Assistant empties the source, so its items go back and play from where it was.
+    let started = fake.wait_for("player_queues/play_index", 1).await;
+    assert_eq!(started[0].args["queue_id"], "sonos-kitchen");
+    assert_eq!(started[0].args["index"], 1);
+    let media = fake.received_named("player_queues/play_media");
+    assert_eq!(
+        media[0].args["media"],
+        json!([
+            "spotify--Xb4LkP2q://track/t0",
+            "spotify--Xb4LkP2q://track/t1"
+        ])
+    );
+    assert_eq!(media[0].args["option"], "add");
+    assert_eq!(fake.received_named("player_queues/play"), []);
+    server.assistant.shutdown().await;
+    Ok(())
+}

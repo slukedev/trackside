@@ -14,8 +14,10 @@ use crate::control::BoxFuture;
 use crate::ids::{CatalogArtId, ServiceId, ShelfId};
 use crate::time::Millis;
 
-/// How long a search waits for the slowest service.
-pub const SEARCH_WAIT: Duration = Duration::from_secs(5);
+/// How long a search waits for the slowest service: just under Music Assistant's own 8 s per service: a slow service is reported `timed_out`
+/// (and kept only briefly) rather than as an empty answer, while Music Assistant finishes and
+/// keeps its search for the next one.
+pub const SEARCH_WAIT: Duration = Duration::from_millis(7500);
 /// The default and the largest `limit` of a search, per type and service.
 pub const SEARCH_LIMIT: u32 = 20;
 pub const SEARCH_LIMIT_MAX: u32 = 50;
@@ -76,12 +78,15 @@ wire_enum!(
 );
 
 wire_enum!(
-    /// Whether the owner's account at a service works.
+    /// Whether the owner's account at a service works. `not_shared`: set up in Music
+    /// Assistant but not shared with the user Trackside's token belongs to, which Music
+    /// Assistant hides it from.
     AccountState {
         Ok => "ok",
         SignedOut => "signed_out",
         Error => "error",
         Unavailable => "unavailable",
+        NotShared => "not_shared",
     }
 );
 

@@ -380,7 +380,55 @@ async fn client_state_goes_out_at_activation_without_waiting_for_the_clock() {
     conn.activate_player().await;
     let first = conn.recv().await;
     assert_eq!(first["type"], "client/state", "{first}");
+    assert_eq!(first["payload"]["available"], false, "not synced yet");
     assert!(!s.client.clock().is_synced());
+    s.cancel.cancel();
+}
+
+#[tokio::test]
+async fn client_state_says_available_once_the_clock_is_synced() {
+    let mut s = start().await;
+    let mut conn = accept_authed(&mut s.server).await;
+    conn.handshake().await;
+    conn.send("server/hello", json!({"name": "MA"})).await;
+    conn.expect("client/hello").await;
+    conn.activate_player().await;
+    assert_eq!(conn.expect("client/state").await["available"], false);
+    let available = conn.expect("client/state").await;
+    assert_eq!(available["available"], true);
+    assert!(available["player"]["required_lead_time_ms"].is_number());
+    assert!(s.client.clock().is_synced());
+    let after = drain(&mut conn, Duration::from_millis(200)).await;
+    assert!(
+        after.iter().all(|m| m["type"] != "client/state"),
+        "one state per change: {after:?}"
+    );
+    s.cancel.cancel();
+}
+
+#[tokio::test]
+async fn a_malformed_known_message_is_skipped() {
+    let mut s = start().await;
+    let mut conn = accept_authed(&mut s.server).await;
+    conn.ready().await;
+    conn.send("stream/start", json!({"player": "not an object"}))
+        .await;
+    conn.send("server/time", json!({"client_transmitted": "soon"}))
+        .await;
+    conn.send("stream/clear", json!({"from_timestamp": "x"}))
+        .await;
+    conn.send("stream/end", json!({"roles": 7})).await;
+    conn.send("group/update", json!({"group_id": 7})).await;
+    conn.send_plain(&[0x00, b'{', b'n', b'o']).await;
+    conn.start_stream(b"fLaC-header").await;
+    let event = next_event(&mut s.events, |e| matches!(e, Event::StreamStart { .. })).await;
+    assert!(matches!(
+        event,
+        Event::StreamStart {
+            in_place: false,
+            ..
+        }
+    ));
     s.cancel.cancel();
 }
 
@@ -701,14 +749,14 @@ async fn closing_says_goodbye_with_the_reason() {
 }
 
 #[tokio::test]
-async fn shutdown_says_goodbye_shutdown() {
+async fn shutdown_says_goodbye_restart_so_the_player_is_kept() {
     let mut s = start().await;
     let mut conn = accept_authed(&mut s.server).await;
     conn.ready().await;
     s.cancel.cancel();
     assert_eq!(
         conn.expect("client/goodbye").await,
-        json!({"reason": "shutdown"})
+        json!({"reason": "restart"})
     );
     conn.closed().await;
     assert_eq!(stopped(&mut s.events).await, None);

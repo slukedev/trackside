@@ -82,10 +82,10 @@ fn a_playing_players_position_advances() {
 #[test]
 fn a_2_11_player_with_new_types_and_fields_decodes() {
     let player: Player = load("player-2.11.json");
-    assert_eq!(
-        player.player_type,
-        PlayerType::Other("multi_channel".into())
-    );
+    assert_eq!(player.player_type, PlayerType::MultiChannel);
+    assert!(player.player_type.plays_audio());
+    assert!(!PlayerType::parse("display").plays_audio());
+    assert!(PlayerType::parse("something_new").plays_audio());
     assert_eq!(player.state(), PlaybackState::Paused);
     assert_eq!(player.volume_level, Some(18));
     assert_eq!(player.powered, None);

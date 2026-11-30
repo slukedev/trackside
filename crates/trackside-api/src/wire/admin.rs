@@ -941,6 +941,17 @@ pub struct AssistantUser {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     pub username: String,
+    /// Music Assistant limits this user to some players.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+/// `{"at", "message", "speaker"}`: the latest command Music Assistant refused.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeakerFailure {
+    pub at: Time,
+    pub message: String,
+    pub speaker: String,
 }
 
 /// `GET /admin/music-assistant`. The token is never in it: only `token_set`.
@@ -970,6 +981,8 @@ pub struct MusicAssistant {
     pub services: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<AssistantSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_failure: Option<SpeakerFailure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speakers: Option<u32>,
     pub token_set: bool,

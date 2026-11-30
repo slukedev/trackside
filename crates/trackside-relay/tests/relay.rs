@@ -440,13 +440,13 @@ async fn a_drop_while_playing_reconnects_and_resumes() {
 }
 
 #[tokio::test]
-async fn shutdown_says_goodbye_shutdown() {
+async fn shutdown_says_goodbye_restart() {
     let mut rig = rig(|_| {}).await;
     let (session, mut conn) = playing(&mut rig).await;
     rig.cancel.cancel();
     assert_eq!(
         conn.expect("client/goodbye").await,
-        json!({"reason": "shutdown"})
+        json!({"reason": "restart"})
     );
     eventually(|| session.info().ended_reason == Some(EndReason::ServerRestart)).await;
 }

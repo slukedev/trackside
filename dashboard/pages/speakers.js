@@ -553,7 +553,7 @@ function facts(conn) {
   if (!s && !u) return null;
   return h('dl.list',
     s ? kv('Music Assistant', s.version, `Schema ${s.schema_version}${s.tested ? '' : ', newer than tested'}`) : null,
-    u ? kv('Signed in as', u.display_name || u.username, u.role === 'admin' ? 'Admin' : 'Not an admin') : null);
+    u ? kv('Signed in as', u.display_name || u.username, u.warning || (u.role === 'admin' ? 'Admin' : 'Not an admin')) : null);
 }
 
 function optionsList(ctx, conn) {
@@ -571,6 +571,13 @@ function optionsList(ctx, conn) {
   rows.push(h('div.setting-row',
     h('div.row-main', h('label.row-title', { for: enabledId }, 'Use Music Assistant'), h('span.row-sub', 'Off hides speakers and streaming services in Tracks')),
     h('div.control', enabled)));
+
+  const refused = conn.speaker_failure;
+  if (refused) {
+    rows.push(h('div.setting-row',
+      h('div.row-main', h('span.row-title', `${refused.speaker} refused a command`),
+        h('span.row-sub', `${refused.message} ${agoInline(refused.at)}.`))));
+  }
 
   if (conn.relays && conn.server?.relay_supported !== false) {
     const id = nextId('relay');

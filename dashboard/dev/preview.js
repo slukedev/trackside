@@ -37,7 +37,7 @@ let maReadyAt = 0;
 let reg = null;
 let regReadyAt = 0;
 const PREVIEW_NOW = '2026-11-14T10:00:00.000Z';
-const MA_VARIANTS = ['ma-connecting', 'ma-auth-failed', 'ma-incompatible', 'ma-unreachable', 'ma-setup-required', 'ma-disabled', 'ma-config', 'ma-relay-failed'];
+const MA_VARIANTS = ['ma-connecting', 'ma-auth-failed', 'ma-incompatible', 'ma-unreachable', 'ma-setup-required', 'ma-disabled', 'ma-config', 'ma-relay-failed', 'ma-limited-user'];
 const REG_VARIANTS = { needsadmin: 'needs-admin', 'reg-registering': 'registering', 'reg-failed': 'failed', 'reg-stale': 'stale', 'reg-not-registered': 'not-registered' };
 
 async function assistant(variant) {
