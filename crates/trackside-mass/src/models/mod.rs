@@ -17,6 +17,6 @@ pub use media::{
 };
 pub use player::{DeviceInfo, Player, PlayerMedia, PlayerQueue, QueueItem, StreamOrigin};
 pub use server::{
-    ProviderConfig, ProviderError, ProviderInstance, ProviderManifest, ServerInfo, SetupFlowStep,
-    User,
+    ProviderAccess, ProviderConfig, ProviderError, ProviderInstance, ProviderManifest, ServerInfo,
+    SetupFlowStep, User,
 };

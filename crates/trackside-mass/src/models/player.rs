@@ -195,6 +195,10 @@ pub struct PlayerQueue {
     pub current_item: Option<QueueItem>,
     #[serde(default, deserialize_with = "de::lenient")]
     pub next_item: Option<QueueItem>,
+    /// An always-on mix that refuses shuffle and repeat changes; absent on servers without
+    /// dynamic queues.
+    #[serde(default)]
+    pub is_dynamic: Option<bool>,
 }
 
 /// One entry of a queue (`QueueItem`).

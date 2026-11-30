@@ -19,6 +19,8 @@ use crate::token::Token;
 
 /// Library listings and other long answers may arrive in many chunks.
 const LISTING_TIMEOUT: Duration = Duration::from_secs(120);
+/// The page size Music Assistant's listings default to.
+const PAGE: u32 = 500;
 /// Setting up a provider can install its requirements first (`NEXT_STEP_TIMEOUT` is 120 s).
 const SETUP_TIMEOUT: Duration = Duration::from_secs(150);
 
@@ -270,19 +272,23 @@ impl Client {
             .await
     }
 
+    /// An album's tracks, every page of them up to `max`.
     pub async fn album_tracks(
         &self,
         item_id: &str,
         provider: &str,
         in_library_only: bool,
+        max: usize,
     ) -> Result<Vec<MediaItem>, RequestError> {
         let args = Args::new()
             .set("item_id", item_id)
             .set("provider_instance_id_or_domain", provider)
             .set("in_library_only", in_library_only);
-        self.listing("music/albums/album_tracks", args.into()).await
+        self.pages("music/albums/album_tracks", &args.0, max).await
     }
 
+    /// An artist's tracks from the service's own listing. Music Assistant leaves it empty for
+    /// a service without an artist tracks endpoint (Spotify): use [`Self::artist_top_tracks`].
     pub async fn artist_tracks(
         &self,
         item_id: &str,
@@ -295,28 +301,48 @@ impl Client {
             .await
     }
 
+    /// An artist's top tracks, at most `limit`.
+    pub async fn artist_top_tracks(
+        &self,
+        item_id: &str,
+        provider: &str,
+        limit: u32,
+    ) -> Result<Vec<MediaItem>, RequestError> {
+        let args = Args::new()
+            .set("item_id", item_id)
+            .set("provider_instance_id_or_domain", provider)
+            .set("limit", limit);
+        self.listing("music/artists/top_tracks", args.into()).await
+    }
+
+    /// An artist's albums, at most `limit`: one page, as Music Assistant's usage policy caps
+    /// a catalogue listing.
     pub async fn artist_albums(
         &self,
         item_id: &str,
         provider: &str,
+        limit: u32,
     ) -> Result<Vec<MediaItem>, RequestError> {
         let args = Args::new()
             .set("item_id", item_id)
-            .set("provider_instance_id_or_domain", provider);
+            .set("provider_instance_id_or_domain", provider)
+            .set("limit", limit);
         self.listing("music/artists/artist_albums", args.into())
             .await
     }
 
-    /// A playlist's tracks; the server streams these in chunks of 500.
+    /// A playlist's tracks, every page of them up to `max`. Music Assistant answers 500 at a
+    /// time.
     pub async fn playlist_tracks(
         &self,
         item_id: &str,
         provider: &str,
+        max: usize,
     ) -> Result<Vec<MediaItem>, RequestError> {
         let args = Args::new()
             .set("item_id", item_id)
             .set("provider_instance_id_or_domain", provider);
-        self.listing("music/playlists/playlist_tracks", args.into())
+        self.pages("music/playlists/playlist_tracks", &args.0, max)
             .await
     }
 
@@ -340,13 +366,17 @@ impl Client {
     }
 
     /// Adds an item to Music Assistant's library (`music/library/add_item`), which also adds it
-    /// to the provider's own library in the background where the provider can edit that.
-    pub async fn library_add(&self, uri: &str) -> Result<(), RequestError> {
-        self.unit(
-            "music/library/add_item",
-            Args::new().set("item", uri).into(),
-        )
-        .await
+    /// to the provider's own library in the background where the provider can edit that. The
+    /// answer is the library item, `None` when it does not decode as one; its mappings say
+    /// which accounts Music Assistant wrote to (never another member's).
+    pub async fn library_add(&self, uri: &str) -> Result<Option<MediaItem>, RequestError> {
+        let item: Value = self
+            .call(
+                "music/library/add_item",
+                Args::new().set("item", uri).into(),
+            )
+            .await?;
+        Ok(serde_json::from_value(item).ok())
     }
 
     /// Removes a library item (`music/library/remove_item`), and from the libraries of the
@@ -560,6 +590,15 @@ impl Client {
         self.list("config/providers", args.into()).await
     }
 
+    /// One stored provider config with its resolved values (`config/providers/get`).
+    pub async fn provider_config(&self, instance_id: &str) -> Result<ProviderConfig, RequestError> {
+        self.call(
+            "config/providers/get",
+            Args::new().set("instance_id", instance_id).into(),
+        )
+        .await
+    }
+
     /// Starts the setup flow that adds a provider instance (`config/providers/setup`).
     pub async fn start_provider_setup(&self, domain: &str) -> Result<SetupFlowStep, RequestError> {
         let args = Args::new().set("provider_domain", domain);
@@ -714,6 +753,40 @@ impl Client {
         let requester = self.requester();
         let timeout = requester.default_timeout().max(LISTING_TIMEOUT);
         requester.list(command, args, timeout).await
+    }
+
+    /// A paged listing, asked [`PAGE`] at a time until a short page or `max` items, one request
+    /// after the other.
+    async fn pages<T: serde::de::DeserializeOwned>(
+        &self,
+        command: &str,
+        args: &Map<String, Value>,
+        max: usize,
+    ) -> Result<Vec<T>, RequestError> {
+        let mut out = Vec::new();
+        let mut offset = 0;
+        while out.len() < max {
+            let mut page = args.clone();
+            page.insert("limit".to_owned(), json!(PAGE));
+            page.insert("offset".to_owned(), json!(offset));
+            let items: Vec<Value> = self.listing(command, Some(Value::Object(page))).await?;
+            offset += items.len();
+            let short = items.len() < PAGE as usize;
+            let (decoded, dropped) = crate::de::decode_entries::<T>(items);
+            if dropped > 0 {
+                tracing::warn!(
+                    command,
+                    dropped,
+                    "dropped Music Assistant entries that did not decode"
+                );
+            }
+            out.extend(decoded);
+            if short {
+                break;
+            }
+        }
+        out.truncate(max);
+        Ok(out)
     }
 
     async fn unit(&self, command: &str, args: Option<Value>) -> Result<(), RequestError> {

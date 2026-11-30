@@ -585,6 +585,9 @@ pub struct AssistantUser {
     pub username: String,
     pub display_name: Option<String>,
     pub role: Option<String>,
+    /// Why the user may not be enough for Trackside: Music Assistant limits it to some
+    /// players.
+    pub warning: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -614,6 +617,9 @@ pub struct AssistantStatus {
     pub relays_max: u32,
     /// Why the relay last failed to play on a phone, for the admin to act on.
     pub relay_failure: Option<RelayFailure>,
+    /// The latest command Music Assistant refused on any speaker, until that speaker takes
+    /// one again.
+    pub speaker_failure: Option<SpeakerFailure>,
     pub server: Option<ServerFacts>,
     pub services: Option<u32>,
     pub speakers: Option<u32>,
@@ -625,6 +631,15 @@ pub struct AssistantStatus {
     pub ui_url: Option<String>,
     pub url: Option<String>,
     pub user: Option<AssistantUser>,
+}
+
+/// A speaker command Music Assistant refused, in its own words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpeakerFailure {
+    pub at: Millis,
+    /// The speaker's name.
+    pub speaker: String,
+    pub message: String,
 }
 
 /// Where a phone's relay last stopped short of playing, and Music Assistant's own words for it.
@@ -851,6 +866,7 @@ fn not_set_up_status() -> AssistantStatus {
         relays_active: 0,
         relays_max: 0,
         relay_failure: None,
+        speaker_failure: None,
         server: None,
         services: None,
         speakers: None,

@@ -46,6 +46,8 @@ pub struct Model {
     /// `admin` lets the token add providers; anything else is refused with error 22.
     pub role: String,
     pub username: String,
+    /// The players the token's user is limited to (`player_filter`); empty for all.
+    pub player_filter: Vec<String>,
     pub players: Vec<Value>,
     pub queues: Vec<Value>,
     pub queue_items: HashMap<String, Vec<Value>>,
@@ -89,6 +91,7 @@ impl Default for Model {
             token: String::from("fake-ma-token"),
             role: String::from("admin"),
             username: String::from("trackside"),
+            player_filter: Vec::new(),
             players: Vec::new(),
             queues: Vec::new(),
             queue_items: HashMap::new(),
@@ -588,7 +591,8 @@ fn auth(shared: &Shared, id: &str, args: &Value) -> (Value, bool) {
         return (error(id, 23, "Invalid or expired token"), false);
     }
     let user = json!({"user_id": "u1", "username": model.username,
-                      "display_name": "Trackside", "role": model.role});
+                      "display_name": "Trackside", "role": model.role,
+                      "player_filter": model.player_filter});
     (ok(id, json!({"authenticated": true, "user": user})), true)
 }
 
@@ -674,6 +678,7 @@ fn answer(shared: &Shared, id: &str, command: &str, args: &Value) -> (Value, Vec
         "music/albums/album_tracks"
         | "music/artists/artist_tracks"
         | "music/artists/artist_albums"
+        | "music/artists/top_tracks"
         | "music/playlists/playlist_tracks"
         | "music/tracks/library_items"
         | "music/albums/library_items"
@@ -682,6 +687,10 @@ fn answer(shared: &Shared, id: &str, command: &str, args: &Value) -> (Value, Vec
         | "music/radios/library_items"
         | "music/recommendations/items" => listing(&model, command, args),
         "music/recommendations" => Value::Array(model.recommendations.clone()),
+        "music/library/add_item" => {
+            let uri = args["item"].as_str().unwrap_or_default();
+            model.items.get(uri).cloned().unwrap_or(Value::Null)
+        }
         "providers" => {
             let kind = args["provider_type"].as_str();
             Value::Array(
@@ -750,9 +759,28 @@ fn answer(shared: &Shared, id: &str, command: &str, args: &Value) -> (Value, Vec
                     .configs
                     .iter()
                     .filter(|c| domain.is_none_or(|d| c["domain"] == d))
-                    .cloned()
+                    .map(|c| {
+                        // As Music Assistant: values only with `include_values`.
+                        let mut c = c.clone();
+                        if args["include_values"] != true
+                            && let Some(c) = c.as_object_mut()
+                        {
+                            c.remove("values");
+                        }
+                        c
+                    })
                     .collect(),
             )
+        }
+        "config/providers/get" => {
+            if !admin {
+                return (error(id, 22, "Insufficient permissions"), Vec::new());
+            }
+            let instance = args["instance_id"].as_str().unwrap_or_default();
+            match model.configs.iter().find(|c| c["instance_id"] == instance) {
+                Some(config) => config.clone(),
+                None => return (error(id, 2, "Provider not found"), Vec::new()),
+            }
         }
         "config/providers/setup" => {
             if !admin {

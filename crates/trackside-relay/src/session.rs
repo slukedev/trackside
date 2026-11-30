@@ -948,7 +948,7 @@ async fn run(
     }
     let reason = shared.lock().ended.as_ref().map(|(r, _)| *r);
     let goodbye = match reason {
-        Some(EndReason::ServerRestart) => GoodbyeReason::Shutdown,
+        Some(EndReason::ServerRestart) => GoodbyeReason::Restart,
         _ => GoodbyeReason::UserRequest,
     };
     client.close(goodbye).await;

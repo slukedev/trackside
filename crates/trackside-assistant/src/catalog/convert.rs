@@ -88,12 +88,18 @@ pub(crate) fn instance_quality(domain: &str, config: Option<&ProviderConfig>) ->
     configured_quality(domain, config).or_else(|| service_quality(domain))
 }
 
+/// Whether an instance's quality depends on its settings, which only `config/providers/get`
+/// gives.
+pub(crate) fn quality_is_a_setting(domain: &str) -> bool {
+    domain == "spotify"
+}
+
 /// The quality an instance is set to stream at, where Music Assistant has such a setting for
 /// its domain: Spotify's `audio_quality`, which only the Soloist backend offers (Music
 /// Assistant hides it for librespot, whose Ogg stream is high quality). Lossless only when
 /// it says so.
 fn configured_quality(domain: &str, config: Option<&ProviderConfig>) -> Option<Quality> {
-    if domain != "spotify" {
+    if !quality_is_a_setting(domain) {
         return None;
     }
     let entry = config?.values.get("audio_quality")?;

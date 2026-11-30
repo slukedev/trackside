@@ -36,7 +36,7 @@ use trackside_core::catalog::{
 };
 use trackside_core::catalog_ref::CatalogRef;
 use trackside_core::{Access, CatalogArtId, ServiceId, UserKey};
-use trackside_mass::models::{MediaItem, ProviderConfig, ProviderInstance, ProviderType};
+use trackside_mass::models::{MediaItem, ProviderConfig, ProviderInstance, ProviderType, User};
 use trackside_mass::{Client, ErrorCode, LibraryQuery, RequestError, SearchQuery};
 
 use self::cache::{ArtBook, TtlCache};
@@ -57,6 +57,9 @@ const LIST_ITEMS_KEPT: usize = 50_000;
 const LIST_TTL: Duration = Duration::from_mins(5);
 /// Image addresses remembered per generation (see [`ArtBook`]).
 const ART_REMEMBERED: usize = 20_000;
+/// The most tracks a playlist, and an album, is read to.
+const PLAYLIST_TRACKS_MAX: usize = 20_000;
+const ALBUM_TRACKS_MAX: usize = 2_000;
 /// How long the services' sign-in states are kept before Music Assistant is asked again.
 const CONFIGS_TTL: Duration = Duration::from_secs(30);
 /// How long asking for them may take.
@@ -244,6 +247,64 @@ fn account(
     }
 }
 
+/// Whether Music Assistant writes a library change to this instance for `user`: never to an
+/// account another member owns, however it is shared (`_write_target_mappings`).
+fn writes_to(config: &ProviderConfig, user: Option<&User>) -> bool {
+    match (
+        config.access.as_ref().and_then(|a| a.owner.as_deref()),
+        user,
+    ) {
+        (Some(owner), Some(user)) => owner == user.user_id,
+        _ => true,
+    }
+}
+
+/// Whether a domain is a streaming service: as a listed instance of it says, else by the
+/// services known to stream (an instance that is not listed says nothing of itself).
+fn streams(domain: &str, listed: &[ProviderInstance]) -> bool {
+    if NOT_SERVICES.contains(&domain) || domain.starts_with("filesystem") {
+        return false;
+    }
+    match listed.iter().find(|p| p.domain == domain) {
+        Some(p) => p.is_streaming_provider == Some(true),
+        None => convert::service_quality(domain).is_some(),
+    }
+}
+
+/// The account state of a configured instance Music Assistant does not list.
+fn unlisted_account(
+    config: &ProviderConfig,
+    user: Option<&User>,
+) -> (AccountState, Option<String>) {
+    if let (Some(access), Some(user)) = (config.access.as_ref(), user)
+        && !access.allows(user)
+    {
+        let shared = match access.sharing.as_str() {
+            "selected" => "only with selected users",
+            "members" => "with members, not guests",
+            "everyone" => "with everyone",
+            _ => "with nobody (private)",
+        };
+        return (
+            AccountState::NotShared,
+            Some(format!(
+                "It is shared {shared}; share it with {} in Music Assistant.",
+                user.username
+            )),
+        );
+    }
+    let detail = config
+        .last_error
+        .as_ref()
+        .map(|e| e.message.trim().to_owned())
+        .filter(|m| !m.is_empty() && m.len() <= 500);
+    match config.status.as_deref() {
+        Some("auth_required") => (AccountState::SignedOut, detail),
+        Some("error" | "incompatible") => (AccountState::Error, detail),
+        _ => (AccountState::Unavailable, detail),
+    }
+}
+
 /// The opaque cursor of a catalog page: `{"o": offset}`.
 pub(crate) fn encode_cursor(offset: usize) -> String {
     URL_SAFE_NO_PAD.encode(format!("{{\"o\":{offset}}}"))
@@ -414,20 +475,34 @@ impl Inner {
     }
 
     /// The listed services, with sign-in states from Music Assistant's configs when it
-    /// gives them (an admin token can read them).
+    /// gives them (an admin token can read them). Music Assistant lists only the loaded
+    /// instances the token's user may see, so its configs add the rest: one that did not load
+    /// with its state, and one not shared with that user as `not_shared`.
     async fn catalog_services(&self, client: Option<&Client>) -> Vec<Service> {
         let configs = match client {
             Some(client) => self.provider_configs(client).await,
             None => HashMap::new(),
         };
         let hidden = self.catalog_hidden();
+        let user = lock(&self.conn)
+            .session
+            .as_ref()
+            .and_then(|s| s.user.clone());
         let hub = lock(&self.hub);
         let server_id = hub.server_id.clone().unwrap_or_default();
-        hub.providers
+        let ours = hub.ours.as_deref();
+        let mut services: Vec<Service> = hub
+            .providers
             .iter()
-            .filter(|p| is_service(p, hub.ours.as_deref(), &hidden))
+            .filter(|p| is_service(p, ours, &hidden))
             .map(|p| {
-                let (state, detail) = account(p, configs.get(&p.instance_id));
+                let config = configs.get(&p.instance_id);
+                let (state, detail) = account(p, config);
+                let edits = config.is_none_or(|c| writes_to(c, user.as_ref()));
+                let mut capabilities = capabilities(p);
+                if !edits {
+                    capabilities.retain(|c| *c != ServiceCapability::LibraryEdit);
+                }
                 Service {
                     instance_id: p.instance_id.clone(),
                     domain: p.domain.clone(),
@@ -439,17 +514,54 @@ impl Inner {
                             p.name.clone()
                         },
                         logo_key: p.domain.clone(),
-                        capabilities: capabilities(p),
+                        capabilities,
                         account: state,
                         account_detail: detail,
-                        quality: convert::instance_quality(&p.domain, configs.get(&p.instance_id)),
-                        library_edit_kinds: library_edit_kinds(p),
+                        quality: convert::instance_quality(&p.domain, config),
+                        library_edit_kinds: if edits {
+                            library_edit_kinds(p)
+                        } else {
+                            Vec::new()
+                        },
                     },
                 }
             })
-            .collect()
+            .collect();
+        let mut unlisted: Vec<&ProviderConfig> = configs
+            .values()
+            .filter(|c| {
+                c.provider_type == ProviderType::Music
+                    && c.enabled
+                    && !hub.providers.iter().any(|p| p.instance_id == c.instance_id)
+                    && ours != Some(c.instance_id.as_str())
+                    && !hidden.contains(&c.instance_id)
+                    && streams(&c.domain, &hub.providers)
+            })
+            .collect();
+        unlisted.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
+        services.extend(unlisted.into_iter().map(|c| {
+            let (state, detail) = unlisted_account(c, user.as_ref());
+            Service {
+                instance_id: c.instance_id.clone(),
+                domain: c.domain.clone(),
+                public: CatalogService {
+                    id: ServiceId::derive(&server_id, &c.instance_id),
+                    name: c.display_name().to_owned(),
+                    logo_key: c.domain.clone(),
+                    capabilities: Vec::new(),
+                    account: state,
+                    account_detail: detail,
+                    quality: convert::instance_quality(&c.domain, Some(c)),
+                    library_edit_kinds: Vec::new(),
+                },
+            }
+        }));
+        services
     }
 
+    /// Music Assistant's music provider configs, with the resolved values of the instances
+    /// whose quality is a setting (Spotify's `audio_quality`), asked one by one rather than
+    /// with every config's values.
     async fn provider_configs(&self, client: &Client) -> HashMap<String, ProviderConfig> {
         let mut kept = self.catalog.configs.lock().await;
         if let Some((at, configs)) = kept.as_ref()
@@ -457,10 +569,33 @@ impl Inner {
         {
             return configs.clone();
         }
-        let fresh = tokio::time::timeout(
-            CONFIGS_WAIT,
-            client.provider_configs(Some(ProviderType::Music), None),
-        )
+        let fresh = tokio::time::timeout(CONFIGS_WAIT, async {
+            let list = client
+                .provider_configs(Some(ProviderType::Music), None)
+                .await?;
+            let detailed = join_all(list.into_iter().map(|config| async move {
+                if !convert::quality_is_a_setting(&config.domain) {
+                    return config;
+                }
+                match client.provider_config(&config.instance_id).await {
+                    Ok(mut full) => {
+                        if full.access.is_none() {
+                            full.access = config.access;
+                        }
+                        if config.status.is_some() {
+                            full.status = config.status;
+                        }
+                        full
+                    }
+                    Err(e) => {
+                        tracing::debug!(instance = %config.instance_id, error = %e, "could not read a provider's settings");
+                        config
+                    }
+                }
+            }))
+            .await;
+            Ok::<_, RequestError>(detailed)
+        })
         .await;
         let configs: HashMap<String, ProviderConfig> = match fresh {
             Ok(Ok(list)) => list
@@ -568,7 +703,7 @@ impl Inner {
             let mut search = SearchQuery::new(text.clone())
                 .media_types(media_types.clone())
                 .limit(limit);
-            search.providers = vec![service.instance_id.clone(), String::from("library")];
+            search.providers = vec![service.instance_id.clone()];
             async move {
                 let answer = tokio::time::timeout_at(deadline, async {
                     let _permit = self.catalog.calls.acquire().await.ok()?;
@@ -699,7 +834,10 @@ impl Inner {
         if let Some(kept) = lock(&self.catalog.lists).get(&uri.to_owned(), Instant::now()) {
             return Ok(kept);
         }
-        let tracks = Arc::new(self.call(client.playlist_tracks(item_id, instance)).await?);
+        let tracks = Arc::new(
+            self.call(client.playlist_tracks(item_id, instance, PLAYLIST_TRACKS_MAX))
+                .await?,
+        );
         lock(&self.catalog.lists).put(
             uri.to_owned(),
             Arc::clone(&tracks),
@@ -739,7 +877,7 @@ impl Inner {
                 .ok_or_else(not_found),
             CatalogKind::Album => {
                 let mut tracks = self
-                    .call(client.album_tracks(&id, &instance, false))
+                    .call(client.album_tracks(&id, &instance, false, ALBUM_TRACKS_MAX))
                     .await?;
                 tracks.sort_by_key(|t| (t.disc_number.unwrap_or(0), t.track_number.unwrap_or(0)));
                 let (album, tracks) = self
@@ -759,8 +897,8 @@ impl Inner {
             }
             CatalogKind::Artist => {
                 let (top, albums) = tokio::join!(
-                    self.call(client.artist_tracks(&id, &instance)),
-                    self.call(client.artist_albums(&id, &instance)),
+                    self.call(client.artist_top_tracks(&id, &instance, ARTIST_TOP_TRACKS as u32)),
+                    self.call(client.artist_albums(&id, &instance, ARTIST_ALBUMS as u32)),
                 );
                 let (top, albums) = (top?, albums?);
                 let (artist, top_tracks, albums) = self
@@ -879,8 +1017,19 @@ impl Inner {
             });
         }
         let uri = decoded.uri_on(&service.instance_id);
+        let mut now_saved = saved;
         if saved {
-            self.call(client.library_add(&uri)).await?;
+            let item = self.call(client.library_add(&uri)).await?;
+            // Music Assistant marks the mappings it wrote to; another member's account of the
+            // service is never written to, so the item may not be saved there.
+            if let Some(item) = item {
+                now_saved = item
+                    .provider_mappings
+                    .iter()
+                    .find(|m| m.provider_instance == service.instance_id)
+                    .and_then(|m| m.in_library)
+                    .unwrap_or(false);
+            }
         } else {
             let item = self.call(client.item_by_uri(&uri)).await?;
             if let Some(library_id) = removable(&item, &service.instance_id)? {
@@ -905,7 +1054,7 @@ impl Inner {
         Ok(SavedState {
             reference: reference.to_owned(),
             service: service.public.id,
-            saved,
+            saved: now_saved,
         })
     }
 
@@ -984,6 +1133,84 @@ mod tests {
         .into_iter()
         .map(provider)
         .collect()
+    }
+
+    fn config(value: serde_json::Value) -> ProviderConfig {
+        serde_json::from_value(value).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn user(id: &str, role: &str) -> User {
+        serde_json::from_value(json!({"user_id": id, "username": "trackside", "role": role}))
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn a_configured_service_music_assistant_does_not_list_says_why() {
+        let me = user("u1", "admin");
+        let private = config(
+            json!({"type": "music", "domain": "spotify", "instance_id": "spotify--s",
+            "status": "loaded", "access": {"owner": "u2", "sharing": "private"}}),
+        );
+        let (state, detail) = unlisted_account(&private, Some(&me));
+        assert_eq!(state, AccountState::NotShared);
+        assert!(detail.is_some_and(|d| d.contains("private") && d.contains("trackside")));
+        let selected = config(
+            json!({"type": "music", "domain": "spotify", "instance_id": "spotify--t",
+            "status": "loaded", "access": {"owner": "u2", "sharing": "selected", "shared_users": ["u1"]}}),
+        );
+        assert_eq!(
+            unlisted_account(&selected, Some(&me)).0,
+            AccountState::Unavailable
+        );
+        let guest = user("u3", "guest");
+        let members = config(
+            json!({"type": "music", "domain": "tidal", "instance_id": "tidal--m",
+            "status": "loaded", "access": {"owner": "u2", "sharing": "members"}}),
+        );
+        assert_eq!(
+            unlisted_account(&members, Some(&guest)).0,
+            AccountState::NotShared
+        );
+        assert_eq!(
+            unlisted_account(&members, Some(&me)).0,
+            AccountState::Unavailable
+        );
+        let failed = config(
+            json!({"type": "music", "domain": "deezer", "instance_id": "deezer--d",
+            "status": "error", "last_error": {"error_code": 5, "message": "No network"}}),
+        );
+        assert_eq!(
+            unlisted_account(&failed, Some(&me)),
+            (AccountState::Error, Some(String::from("No network")))
+        );
+    }
+
+    #[test]
+    fn only_the_owners_or_the_homes_accounts_are_written_to() {
+        let me = user("u1", "user");
+        let home =
+            config(json!({"type": "music", "domain": "spotify", "instance_id": "spotify--a"}));
+        assert!(writes_to(&home, Some(&me)));
+        let mine = config(
+            json!({"type": "music", "domain": "spotify", "instance_id": "spotify--b",
+            "access": {"owner": "u1", "sharing": "private"}}),
+        );
+        assert!(writes_to(&mine, Some(&me)));
+        let theirs = config(
+            json!({"type": "music", "domain": "spotify", "instance_id": "spotify--c",
+            "access": {"owner": "u2", "sharing": "everyone"}}),
+        );
+        assert!(!writes_to(&theirs, Some(&me)));
+    }
+
+    #[test]
+    fn unlisted_domains_count_as_services_only_when_known_to_stream() {
+        let listed = providers();
+        assert!(streams("spotify", &listed));
+        assert!(streams("qobuz", &listed));
+        assert!(!streams("filesystem_smb", &listed));
+        assert!(!streams("jellyfin", &listed));
+        assert!(!streams("some_podcast_feed", &listed));
     }
 
     #[test]

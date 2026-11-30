@@ -1286,7 +1286,10 @@ async fn shutting_down_says_goodbye_to_music_assistant() -> TestResult {
     let assistant = rig.server.assistant.clone();
     let shutdown = tokio::spawn(async move { assistant.shutdown().await });
     let goodbye = conn.expect("client/goodbye").await;
-    assert_eq!(goodbye["reason"], "shutdown");
+    assert_eq!(
+        goodbye["reason"], "restart",
+        "Music Assistant keeps the player"
+    );
     shutdown.await?;
     let (status, ended) = rig
         .server

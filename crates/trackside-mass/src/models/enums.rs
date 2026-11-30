@@ -102,12 +102,37 @@ open_enum!(
     /// What a player is.
     PlayerType default Unknown {
         Player => "player",
+        /// Several speakers that play as one (a stereo pair or a home theater set); servers
+        /// before it send `stereo_pair`.
+        MultiChannel => "multi_channel",
         StereoPair => "stereo_pair",
         Group => "group",
         Protocol => "protocol",
+        Display => "display",
+        Visualizer => "visualizer",
+        Light => "light",
+        Source => "source",
+        Controller => "controller",
         Unknown => "unknown",
     }
 );
+
+impl PlayerType {
+    /// Whether the player renders audio. Display, visualizer, light, capture and remote-only
+    /// clients are never playback targets (`PLAYBACK_TARGET_TYPES`); a type this client does
+    /// not know is given the benefit of the doubt.
+    pub fn plays_audio(&self) -> bool {
+        !matches!(
+            self,
+            Self::Protocol
+                | Self::Display
+                | Self::Visualizer
+                | Self::Light
+                | Self::Source
+                | Self::Controller
+        )
+    }
+}
 
 open_enum!(
     /// A capability a player declares.

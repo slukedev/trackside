@@ -183,6 +183,9 @@ pub(crate) struct Inner {
     listeners: CancellationToken,
     /// Told whenever the speakers' state may have changed.
     hub_changed: tokio::sync::Notify,
+    speaker_failure: Mutex<Option<trackside_core::assistant::SpeakerFailure>>,
+    /// Music Assistant refused Trackside a player (error 22) on this connection.
+    player_access_denied: std::sync::atomic::AtomicBool,
 }
 
 /// Music Assistant for Trackside. Cheap to clone.
@@ -241,6 +244,8 @@ impl Assistant {
             relay,
             listeners: deps.shutdown.child_token(),
             hub_changed: tokio::sync::Notify::new(),
+            speaker_failure: Mutex::new(None),
+            player_access_denied: std::sync::atomic::AtomicBool::new(false),
         });
         lock(&inner.hub)
             .relay_players
@@ -353,6 +358,9 @@ impl Inner {
         );
         lock(&self.hub).reset(None, None);
         self.catalog.reset();
+        lock(&self.speaker_failure).take();
+        self.player_access_denied
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let effective = self.effective();
         let now = self.now();
         let (state, endpoint) = match (
@@ -791,6 +799,7 @@ impl Inner {
             relays_active: self.relay.active(),
             relays_max: effective.relay_max_sessions,
             relay_failure: self.relay.failure(),
+            speaker_failure: lock(&self.speaker_failure).clone(),
             server: session.map(|s| {
                 let mut facts = Self::server_facts(&s.server);
                 facts.relay_supported = self.relay_supported();
@@ -811,8 +820,23 @@ impl Inner {
                     username: u.username.clone(),
                     display_name: u.display_name.clone(),
                     role: u.role.clone(),
+                    warning: self.user_warning(u),
                 }),
         }
+    }
+
+    /// Why the token's user may keep speakers from playing: Music Assistant lets a user with
+    /// a player filter use only those players, and only an admin is never limited.
+    fn user_warning(&self, user: &trackside_mass::models::User) -> Option<String> {
+        let denied = self
+            .player_access_denied
+            .load(std::sync::atomic::Ordering::Relaxed);
+        (user.limited_to_some_players() || denied).then(|| {
+            format!(
+                "Music Assistant limits {} to some players, so speakers outside them refuse to play. Use a token of an admin, or of a user with no player restrictions.",
+                user.username
+            )
+        })
     }
 
     #[expect(clippy::too_many_lines, reason = "one check per field of the change")]

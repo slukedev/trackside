@@ -20,7 +20,7 @@ use trackside_core::assistant::{
 };
 use trackside_core::catalog_ref::CatalogRef;
 use trackside_core::{
-    Access, Millis, PublicId, ServiceId, SongId, SpeakerCommandId, SpeakerId, UserKey, random_id,
+    Access, Millis, ServiceId, SongId, SpeakerCommandId, SpeakerId, UserKey, random_id,
 };
 use trackside_mass::{Client, ErrorCode, RequestError};
 
@@ -53,6 +53,9 @@ pub(crate) struct Call {
     /// Set on the `play_media` of a `play`: how its failure is told, and whether it may take
     /// the service's stream over.
     play: Option<PlayCall>,
+    /// A refusal is logged and the command goes on: a setting that came along with a play
+    /// must not cost the play.
+    optional: bool,
 }
 
 /// What a `play_media` call was for.
@@ -69,6 +72,14 @@ fn call(command: &'static str, args: Value) -> Call {
         command,
         args,
         play: None,
+        optional: false,
+    }
+}
+
+fn optional(command: &'static str, args: Value) -> Call {
+    Call {
+        optional: true,
+        ..call(command, args)
     }
 }
 
@@ -159,10 +170,40 @@ fn failure(error: &RequestError) -> CommandFailure {
         RequestError::Timeout(_) => {
             CommandFailure::new("timed_out", "The speaker did not answer in time.")
         }
-        RequestError::Server(e) if e.code == ErrorCode::PlayerUnavailable => {
-            CommandFailure::new("conflict", "The speaker is unavailable.")
-        }
+        RequestError::Server(e) => match e.code {
+            ErrorCode::PlayerUnavailable => {
+                CommandFailure::new("conflict", "The speaker is unavailable.")
+            }
+            ErrorCode::InsufficientPermissions => refused(
+                "speaker_not_allowed",
+                "Music Assistant does not let Trackside use this speaker.",
+            ),
+            ErrorCode::InvalidCommand => {
+                refused("invalid_command", "The speaker can't do that right now.")
+            }
+            ErrorCode::QueueEmpty => refused("queue_empty", "Nothing is queued on the speaker."),
+            _ => CommandFailure::new("command_failed", "The speaker did not accept the command."),
+        },
         _ => CommandFailure::new("command_failed", "The speaker did not accept the command."),
+    }
+}
+
+fn refused(reason: &'static str, message: &str) -> CommandFailure {
+    CommandFailure {
+        reason: Some(reason),
+        ..CommandFailure::new("command_failed", message)
+    }
+}
+
+/// Music Assistant's own words for a refusal, for the dashboard and the log.
+fn refusal_note(command: &str, speaker: &str, error: &RequestError) -> String {
+    match error {
+        RequestError::Server(e) => format!(
+            "Music Assistant refused {command} on {speaker} (error {}): {}",
+            e.code,
+            e.details.as_deref().unwrap_or("no details")
+        ),
+        other => format!("{command} on {speaker} failed: {other}"),
     }
 }
 
@@ -469,7 +510,12 @@ impl Inner {
                 (calls, slot, Arc::new(expected))
             }
             SpeakerCommand::Members(members) => {
-                let calls = members_calls(&target, &members, &mut expected)?;
+                let calls = {
+                    let hub = lock(&self.hub);
+                    members_calls(&target, &members, &mut expected, |id| {
+                        hub.player_of(id).map(|p| p.player_id.clone())
+                    })?
+                };
                 (calls, None, Arc::new(expected))
             }
             SpeakerCommand::LeaveGroup => {
@@ -524,15 +570,21 @@ impl Inner {
                 }
                 moved.now_playing.clone_from(&speaker.now_playing);
                 moved.context.clone_from(&speaker.context);
-                let mut calls = vec![call(
-                    "player_queues/transfer",
-                    json!({"source_queue_id": target.queue, "target_queue_id": destination.queue}),
-                )];
+                let playing = speaker
+                    .playback
+                    .as_ref()
+                    .is_some_and(|p| p.state == PlayState::Playing);
+                let mut transfer = json!({"source_queue_id": target.queue,
+                                          "target_queue_id": destination.queue});
+                if playing {
+                    transfer["auto_play"] = json!(true);
+                }
+                let mut calls = vec![call("player_queues/transfer", transfer)];
                 if keep_playing_here {
-                    calls.push(call(
-                        "player_queues/play",
-                        json!({"queue_id": target.queue}),
-                    ));
+                    calls.extend(
+                        self.replay_here(&client, &target, position_now(speaker, now), playing)
+                            .await?,
+                    );
                 }
                 if let Some(context) = speaker.context.clone() {
                     lock(&self.hub)
@@ -579,7 +631,14 @@ impl Inner {
         );
         match slot {
             Some(slot) if joining.is_empty() => {
-                self.coalesce(&client, id, slot, calls, command_id.clone());
+                self.coalesce(
+                    &client,
+                    id,
+                    (caller.user, target.speaker.name.clone()),
+                    slot,
+                    calls,
+                    command_id.clone(),
+                );
             }
             _ => {
                 let me = Arc::clone(self);
@@ -587,6 +646,7 @@ impl Inner {
                 let timeout = settle.min(self.tuning.command_timeout.max(Duration::from_secs(1)));
                 let player_wait = self.relay.tuning().player_wait;
                 let user = caller.user;
+                let speaker_name = target.speaker.name.clone();
                 let relay_player =
                     Some(target.player.clone()).filter(|player| me.relay.is_relay_player(player));
                 // A play that starts the relay, not one held paused for a hand-over.
@@ -629,7 +689,9 @@ impl Inner {
                         }
                     }
                     let before = relay_player.as_deref().and_then(|p| me.relay.generation_of(p));
-                    let outcome = me.run_calls(&client, &calls, timeout, user).await;
+                    let outcome = me
+                        .run_calls(&client, &calls, timeout, user, &speaker_name)
+                        .await;
                     let played = outcome.is_ok();
                     me.finish(&command, outcome);
                     if let (true, true, Some(player)) = (played, starts_relay, relay_player) {
@@ -644,6 +706,52 @@ impl Inner {
             settle_by: Millis(now.0 + i64::try_from(settle.as_millis()).unwrap_or(0)),
             speaker: shown,
         })
+    }
+
+    /// What puts the queue back on the speaker a transfer moves it from, which Music Assistant
+    /// leaves empty: its items, and the current one started where it was.
+    async fn replay_here(
+        &self,
+        client: &Client,
+        target: &Target,
+        position_ms: u64,
+        playing: bool,
+    ) -> Result<Vec<Call>, SpeakerError> {
+        let current = lock(&self.hub)
+            .queues
+            .get(&target.queue)
+            .and_then(|q| q.current_index);
+        let items = client
+            .queue_items(&target.queue, 500, 0)
+            .await
+            .map_err(|e| request_error(&e))?;
+        let uris: Vec<String> = items
+            .iter()
+            .filter_map(|item| item.media_item.as_ref()?.uri.clone())
+            .collect();
+        if uris.is_empty() {
+            return Ok(Vec::new());
+        }
+        let index = current
+            .and_then(|i| usize::try_from(i).ok())
+            .filter(|i| *i < uris.len())
+            .unwrap_or(0);
+        let mut calls = vec![call(
+            "player_queues/play_media",
+            json!({"queue_id": target.queue, "media": uris, "option": PlayMode::Add.as_str()}),
+        )];
+        calls.push(call(
+            "player_queues/play_index",
+            json!({"queue_id": target.queue, "index": index,
+                   "seek_position": position_ms / 1000}),
+        ));
+        if !playing {
+            calls.push(call(
+                "player_queues/pause",
+                json!({"queue_id": target.queue}),
+            ));
+        }
+        Ok(calls)
     }
 
     fn patch_calls(
@@ -884,19 +992,22 @@ impl Inner {
                 json!({"queue_id": target.queue, "skip_stop": true}),
             ));
         }
-        if request.mode == PlayMode::Replace {
-            if let Some(shuffle) = request.shuffle {
-                calls.push(call(
-                    "player_queues/shuffle",
-                    json!({"queue_id": target.queue, "shuffle_enabled": shuffle}),
-                ));
-            }
-            if let Some(repeat) = request.repeat {
-                calls.push(call(
-                    "player_queues/repeat",
-                    json!({"queue_id": target.queue, "repeat_mode": repeat.as_str()}),
-                ));
-            }
+        // A dynamic queue (Music Assistant's always-on mix) refuses shuffle and repeat. Shuffle
+        // also goes with `play_media`, which takes it on servers that know it; the separate
+        // command is for older ones, and for an `add` start that `play_media` does not shuffle.
+        let dynamic = lock(&self.hub)
+            .queues
+            .get(&target.queue)
+            .and_then(|q| q.is_dynamic)
+            == Some(true);
+        let shuffle = request
+            .shuffle
+            .filter(|_| request.mode == PlayMode::Replace);
+        if let Some(shuffle) = shuffle.filter(|_| !dynamic) {
+            calls.push(optional(
+                "player_queues/shuffle",
+                json!({"queue_id": target.queue, "shuffle_enabled": shuffle}),
+            ));
         }
         let play = PlayCall {
             radio: request.radio,
@@ -908,11 +1019,12 @@ impl Inner {
         } else {
             request.mode.as_str()
         };
-        let media_call = call(
-            "player_queues/play_media",
-            json!({"queue_id": target.queue, "media": uris, "option": option,
-                   "radio_mode": request.radio}),
-        );
+        let mut media_args = json!({"queue_id": target.queue, "media": uris, "option": option,
+                                    "radio_mode": request.radio});
+        if let Some(shuffle) = shuffle.filter(|_| !starts_inside) {
+            media_args["shuffle"] = json!(shuffle);
+        }
+        let media_call = call("player_queues/play_media", media_args);
         if starts_inside {
             calls.push(media_call);
             calls.push(Call {
@@ -929,6 +1041,12 @@ impl Inner {
             });
         }
         if request.mode == PlayMode::Replace {
+            if let Some(repeat) = request.repeat {
+                calls.push(optional(
+                    "player_queues/repeat",
+                    json!({"queue_id": target.queue, "repeat_mode": repeat.as_str()}),
+                ));
+            }
             if position_s > 0 && !starts_inside && start == 0 {
                 calls.push(call(
                     "players/cmd/seek",
@@ -1015,7 +1133,9 @@ impl Inner {
         calls: &[Call],
         timeout: Duration,
         user: UserKey,
+        speaker: &str,
     ) -> Result<(), CommandFailure> {
+        let plays = calls.iter().any(|c| c.play.is_some());
         for call in calls {
             let mut answer = client
                 .call_raw(call.command, Some(call.args.clone()), timeout)
@@ -1047,13 +1167,18 @@ impl Inner {
                 }
             }
             if let Err(error) = answer {
-                tracing::warn!(command = call.command, error = %error, "Music Assistant refused a command");
-                if call.play.is_some()
-                    && let Some(player) = call.args["queue_id"].as_str()
+                if call.optional {
+                    tracing::info!(command = call.command, error = %error, "Music Assistant refused a setting that came with a command; going on without it");
+                    continue;
+                }
+                let note = self.note_refusal(call, speaker, &error);
+                if plays
+                    && let Some(player) = call.args["queue_id"]
+                        .as_str()
+                        .or_else(|| call.args["player_id"].as_str())
                     && self.relay.is_relay_player(player)
                 {
-                    self.relay
-                        .note_failure(self.now(), "play", error.to_string());
+                    self.relay.note_failure(self.now(), "play", note);
                 }
                 return Err(match &call.play {
                     Some(play) => self.play_failure(&error, play, user),
@@ -1061,17 +1186,45 @@ impl Inner {
                 });
             }
         }
+        self.clear_refusal(speaker);
         Ok(())
+    }
+
+    /// Keeps, for the dashboard, the latest command Music Assistant refused, in its own
+    /// words, and remembers when it refused Trackside a player.
+    fn note_refusal(&self, call: &Call, speaker: &str, error: &RequestError) -> String {
+        let note = refusal_note(call.command, speaker, error);
+        tracing::warn!(command = call.command, error = %error, "Music Assistant refused a command");
+        if error.code() == Some(ErrorCode::InsufficientPermissions) {
+            self.player_access_denied
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if matches!(error, RequestError::Server(_)) {
+            *lock(&self.speaker_failure) = Some(trackside_core::assistant::SpeakerFailure {
+                at: self.now(),
+                speaker: speaker.to_owned(),
+                message: note.clone(),
+            });
+        }
+        note
+    }
+
+    /// A speaker that took a command again no longer shows the refusal before.
+    fn clear_refusal(&self, speaker: &str) {
+        let mut kept = lock(&self.speaker_failure);
+        if kept.as_ref().is_some_and(|f| f.speaker == speaker) {
+            kept.take();
+        }
     }
 
     /// A failed `play_media` as its event tells it: with a reason where Music Assistant gives
     /// one, the service, and for a held stream the speaker holding it when `user` may see it.
     fn play_failure(&self, error: &RequestError, play: &PlayCall, user: UserKey) -> CommandFailure {
         let mut out = failure(error);
-        out.reason = play_reason(error, play);
-        if out.reason.is_none() {
+        let Some(reason) = play_reason(error, play) else {
             return out;
-        }
+        };
+        out.reason = Some(reason);
         out.service.clone_from(&play.service);
         if out.reason == Some("service_busy") {
             out.message = String::from("The music service is playing somewhere else.");
@@ -1100,6 +1253,7 @@ impl Inner {
         self: &Arc<Self>,
         client: &Client,
         id: &SpeakerId,
+        (user, speaker): (UserKey, String),
         slot: Slot,
         calls: Vec<Call>,
         command: SpeakerCommandId,
@@ -1136,7 +1290,15 @@ impl Inner {
                         }
                     }
                 };
-                let outcome = run(&client, std::slice::from_ref(&call), timeout).await;
+                let outcome = me
+                    .run_calls(
+                        &client,
+                        std::slice::from_ref(&call),
+                        timeout,
+                        user,
+                        &speaker,
+                    )
+                    .await;
                 for command in &waiting {
                     me.finish(command, outcome.clone());
                 }
@@ -1199,10 +1361,13 @@ impl Inner {
     }
 }
 
+/// `players/cmd/set_members` names Music Assistant's player ids, which `player_id` finds for
+/// each speaker.
 fn members_calls(
     target: &Target,
     members: &[SpeakerId],
     expected: &mut Speaker,
+    player_id: impl Fn(&SpeakerId) -> Option<String>,
 ) -> Result<Vec<Call>, SpeakerError> {
     let speaker = &target.speaker;
     need(speaker, Capability::Group)?;
@@ -1243,12 +1408,29 @@ fn members_calls(
         role: GroupRole::Leader,
         fixed: false,
     });
+    let players = |ids: Vec<&SpeakerId>| -> Result<Vec<String>, SpeakerError> {
+        ids.into_iter()
+            .map(|id| {
+                player_id(id).ok_or_else(|| SpeakerError::Unsupported {
+                    capability: Capability::Group.as_str(),
+                    speaker: Some(id.clone()),
+                })
+            })
+            .collect()
+    };
+    let add = players(wanted.iter().filter(|w| !current.contains(w)).collect())?;
+    // A member Music Assistant no longer lists has left the group already.
+    let remove: Vec<String> = current
+        .iter()
+        .filter(|c| !wanted.contains(c))
+        .filter_map(&player_id)
+        .collect();
     Ok(vec![call(
         "players/cmd/set_members",
         json!({
             "target_player": target.player,
-            "player_ids_to_add": wanted.iter().filter(|w| !current.contains(w)).map(PublicId::as_str).collect::<Vec<_>>(),
-            "player_ids_to_remove": current.iter().filter(|c| !wanted.contains(c)).map(PublicId::as_str).collect::<Vec<_>>(),
+            "player_ids_to_add": add,
+            "player_ids_to_remove": remove,
         }),
     )])
 }
@@ -1292,20 +1474,6 @@ async fn catalog_media(
     })
 }
 
-/// Sends the calls in order; the first failure ends it.
-async fn run(client: &Client, calls: &[Call], timeout: Duration) -> Result<(), CommandFailure> {
-    for call in calls {
-        client
-            .call_raw(call.command, Some(call.args.clone()), timeout)
-            .await
-            .map_err(|e| {
-                tracing::warn!(command = call.command, error = %e, "Music Assistant refused a command");
-                failure(&e)
-            })?;
-    }
-    Ok(())
-}
-
 fn request_error(error: &RequestError) -> SpeakerError {
     match error {
         RequestError::NotConnected
@@ -1315,5 +1483,39 @@ fn request_error(error: &RequestError) -> SpeakerError {
         | RequestError::ShutDown => SpeakerError::Unavailable,
         RequestError::Server(e) if e.code == ErrorCode::PlayerUnavailable => SpeakerError::Offline,
         other => SpeakerError::Failed(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use trackside_mass::ServerError;
+
+    fn refusal(code: i64) -> RequestError {
+        RequestError::Server(ServerError {
+            code: ErrorCode::from_code(code),
+            details: Some(String::from(
+                "Cannot change shuffle while the queue is in dynamic mode",
+            )),
+            data: None,
+        })
+    }
+
+    #[test]
+    fn music_assistants_refusals_keep_their_reason() {
+        assert_eq!(failure(&refusal(22)).reason, Some("speaker_not_allowed"));
+        assert_eq!(failure(&refusal(12)).reason, Some("invalid_command"));
+        assert_eq!(failure(&refusal(8)).reason, Some("queue_empty"));
+        assert_eq!(failure(&refusal(11)).reason, None);
+        assert_eq!(failure(&refusal(22)).code, "command_failed");
+        assert_eq!(failure(&refusal(10)).code, "conflict");
+    }
+
+    #[test]
+    fn a_refusal_is_noted_in_music_assistants_words() {
+        assert_eq!(
+            refusal_note("player_queues/shuffle", "Kitchen", &refusal(12)),
+            "Music Assistant refused player_queues/shuffle on Kitchen (error 12): Cannot change shuffle while the queue is in dynamic mode"
+        );
     }
 }

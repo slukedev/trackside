@@ -1,0 +1,15 @@
+{
+  "services": [
+    {
+      "account": {
+        "detail": "It is shared with nobody (private); share it with trackside in Music Assistant.",
+        "state": "not_shared"
+      },
+      "id": "bqtyy4kcexcsg6wa0y4w5",
+      "logo_key": "spotify",
+      "name": "Spotify",
+      "quality": "high"
+    }
+  ],
+  "state": "ok"
+}

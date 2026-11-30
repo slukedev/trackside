@@ -570,6 +570,141 @@ async fn only_streaming_services_are_listed_and_hidden_ones_are_left_out() -> Te
     Ok(())
 }
 
+fn config(instance: &str, domain: &str, status: &str) -> Value {
+    json!({"type": "music", "domain": domain, "instance_id": instance, "enabled": true,
+           "name": null, "default_name": domain, "status": status})
+}
+
+#[tokio::test]
+async fn services_music_assistant_hides_or_did_not_load_come_from_its_configs() -> TestResult {
+    let mut hiding = model();
+    hiding.providers[2] = streaming(
+        TIDAL,
+        "tidal",
+        "Tidal",
+        &["search", "library_tracks", "library_tracks_edit"],
+    );
+    let mut spotify = config(SPOTIFY, "spotify", "loaded");
+    spotify["values"] = json!({"audio_quality": {"value": "lossless", "hidden": false}});
+    // Another member's Tidal, shared with everyone: readable, but never written to.
+    let mut tidal = config(TIDAL, "tidal", "loaded");
+    tidal["access"] = json!({"owner": "u9", "sharing": "everyone", "shared_users": []});
+    // A Spotify account its owner keeps to themselves: Music Assistant does not list it.
+    let mut private = config("spotify--Theirs", "spotify", "loaded");
+    private["name"] = json!("Sam's Spotify");
+    private["access"] = json!({"owner": "u9", "sharing": "private", "shared_users": []});
+    let mut expired = config("deezer--D", "deezer", "auth_required");
+    expired["last_error"] = json!({"error_code": 6, "message": "The sign-in expired."});
+    let mut off = config("qobuz--Q", "qobuz", "disabled");
+    off["enabled"] = json!(false);
+    hiding.configs = vec![
+        spotify,
+        tidal,
+        private,
+        expired,
+        off,
+        config("filesystem_local--m", "filesystem_local", "loaded"),
+    ];
+    let (server, fake, _cookie) = connected_with(hiding).await?;
+    let key = server.device_key("luke", "phone").await?;
+    let list = server.services(&key, 4).await?;
+    let services = list["services"].as_array().ok_or("services")?;
+    let names: Vec<&str> = services.iter().filter_map(|s| s["name"].as_str()).collect();
+    assert_eq!(names, ["Spotify", "Tidal", "deezer", "Sam's Spotify"]);
+
+    // The quality setting is read from the instance's own config, not the whole list's.
+    assert_eq!(services[0]["quality"], "lossless");
+    let gets = fake.received_named("config/providers/get");
+    let mut asked: Vec<&str> = gets
+        .iter()
+        .filter_map(|g| g.args["instance_id"].as_str())
+        .collect();
+    asked.sort_unstable();
+    assert_eq!(asked, ["spotify--Theirs", SPOTIFY]);
+    assert!(
+        fake.received_named("config/providers")
+            .iter()
+            .all(|r| r.args.get("include_values").is_none())
+    );
+
+    assert!(
+        services[1]["capabilities"]
+            .as_array()
+            .is_some_and(|c| !c.contains(&json!("library_edit")))
+    );
+    assert!(services[1].get("library_edit_kinds").is_none());
+    assert_eq!(
+        services[2]["account"],
+        json!({"state": "signed_out", "detail": "The sign-in expired."})
+    );
+    assert!(services[2].get("capabilities").is_none());
+    assert_eq!(services[3]["account"]["state"], "not_shared");
+    assert_eq!(services[3]["logo_key"], "spotify");
+    assert!(
+        services[3]["account"]["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("private") && d.contains("trackside")),
+        "{}",
+        services[3]
+    );
+    server.assistant.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_long_playlist_is_read_page_by_page() -> TestResult {
+    let mut long = model();
+    long.items.insert(
+        format!("{SPOTIFY}://playlist/37i9"),
+        ma_item(SPOTIFY, "playlist", "37i9", "This Is Beyoncé"),
+    );
+    long.listings.insert(
+        format!("music/playlists/playlist_tracks:{SPOTIFY}/37i9"),
+        (0..1203)
+            .map(|n| ma_track(SPOTIFY, &format!("p{n}"), &format!("Song {n}"), "Beyoncé"))
+            .collect(),
+    );
+    let (server, fake, _cookie) = connected_with(long).await?;
+    let key = server.device_key("luke", "phone").await?;
+    server.services(&key, 2).await?;
+    let reference = trackside_core::catalog_ref::CatalogRef::new(
+        trackside_core::catalog_ref::RefKind::Playlist,
+        "spotify",
+        "37i9",
+        Some(SPOTIFY),
+    )
+    .encode()
+    .ok_or("ref")?;
+    let (status, page) = server
+        .call(
+            &key,
+            reqwest::Method::GET,
+            &format!(
+                "/catalog/items/{reference}?limit=500&cursor={}",
+                cursor(1000)
+            ),
+            None,
+        )
+        .await?;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["playlist"]["track_count"], 1203);
+    assert_eq!(page["tracks"].as_array().map(Vec::len), Some(203));
+    assert_eq!(page["tracks"][0]["title"], "Song 1000");
+    let offsets: Vec<u64> = fake
+        .received_named("music/playlists/playlist_tracks")
+        .iter()
+        .filter_map(|r| r.args["offset"].as_u64())
+        .collect();
+    assert_eq!(offsets, [0, 500, 1000]);
+    server.assistant.shutdown().await;
+    Ok(())
+}
+
+fn cursor(offset: usize) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(format!("{{\"o\":{offset}}}"))
+}
+
 #[tokio::test]
 async fn search_interleaves_services_and_names_owned_songs() -> TestResult {
     let (server, fake, _cookie) = connected().await?;
@@ -609,7 +744,8 @@ async fn search_interleaves_services_and_names_owned_songs() -> TestResult {
     assert_eq!(body["playlists"]["items"][0]["owner"], "Spotify");
     assert!(body.get("radio").is_none(), "not asked for");
 
-    // Each service is asked on its own, with the library for what the owner saved.
+    // Each service is asked on its own, and only it: the library would bring other
+    // services' saved items into its places.
     let searches = fake.received_named("music/search");
     assert_eq!(searches.len(), 2);
     let mut asked: Vec<Value> = searches
@@ -617,10 +753,7 @@ async fn search_interleaves_services_and_names_owned_songs() -> TestResult {
         .map(|r| r.args["providers"].clone())
         .collect();
     asked.sort_by_key(ToString::to_string);
-    assert_eq!(
-        asked,
-        [json!([SPOTIFY, "library"]), json!([TIDAL, "library"])]
-    );
+    assert_eq!(asked, [json!([SPOTIFY]), json!([TIDAL])]);
 
     // The same search again is answered from memory.
     let (_, again) = server
@@ -797,7 +930,7 @@ async fn items_resolve_through_their_refs_and_playlists_page() -> TestResult {
         artist_of(SPOTIFY, "6vWD", "Beyoncé"),
     );
     items.listings.insert(
-        format!("music/artists/artist_tracks:{SPOTIFY}/6vWD"),
+        format!("music/artists/top_tracks:{SPOTIFY}/6vWD"),
         (0..30)
             .map(|n| ma_track(SPOTIFY, &format!("top{n}"), &format!("Top {n}"), "Beyoncé"))
             .collect(),
@@ -880,6 +1013,15 @@ async fn items_resolve_through_their_refs_and_playlists_page() -> TestResult {
         .await?;
     assert_eq!(artist["top_tracks"].as_array().map(Vec::len), Some(20));
     assert_eq!(artist["albums"][0]["name"], "I Am... Sasha Fierce");
+    // Top tracks, not the artist's tracks (empty for Spotify), and albums capped at 100.
+    let top = fake.received_named("music/artists/top_tracks");
+    assert_eq!(top.len(), 1);
+    assert_eq!(top[0].args["limit"], 20);
+    assert_eq!(fake.received_named("music/artists/artist_tracks"), []);
+    assert_eq!(
+        fake.received_named("music/artists/artist_albums")[0].args["limit"],
+        100
+    );
 
     let track_ref = found["tracks"]["items"][0]["ref"].as_str().ok_or("track")?;
     let (status, _) = server
@@ -1611,6 +1753,24 @@ async fn items_save_to_and_leave_the_service_library() -> TestResult {
     );
     let added = fake.wait_for("music/library/add_item", 1).await;
     assert_eq!(added[0].args["item"], uri.as_str());
+
+    // Saved is what Music Assistant marked, not assumed: it never writes to an account of
+    // the service that another member owns.
+    let elsewhere = json!({"item_id": "0Wqd", "provider_domain": "spotify",
+                           "provider_instance": SPOTIFY, "in_library": false});
+    fake.with(|m| {
+        m.items.insert(
+            uri.clone(),
+            library_track(SPOTIFY, "Halo", &json!([elsewhere])),
+        );
+    });
+    let (status, body) = server.call(&key, reqwest::Method::PUT, &path, None).await?;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["saved"], false);
+    fake.with(|m| {
+        m.items
+            .insert(uri.clone(), library_track(SPOTIFY, "Halo", &json!([ours])));
+    });
 
     let (status, body) = server
         .call(&key, reqwest::Method::DELETE, &path, None)

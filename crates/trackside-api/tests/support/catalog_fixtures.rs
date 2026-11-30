@@ -199,6 +199,19 @@ pub fn fixtures(songs: wire::Section<wire::Song>) -> Result<Out, serde_json::Err
         "catalog-services.json",
         json(&build::catalog_services_body(&services))?,
     ));
+    let mut hidden = service(SPOTIFY, "Spotify", &[], Quality::High);
+    hidden.account = AccountState::NotShared;
+    hidden.account_detail = Some(String::from(
+        "It is shared with nobody (private); share it with trackside in Music Assistant.",
+    ));
+    out.push((
+        "catalog-services-not-shared.json",
+        json(&build::catalog_services_body(&ServiceList {
+            services: vec![hidden],
+            state: SpeakersState::Ok,
+            since: None,
+        }))?,
+    ));
     out.push((
         "catalog-services-event.json",
         json(&build::catalog_services_event_body(SpeakersState::Ok))?,

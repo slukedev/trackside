@@ -52,6 +52,20 @@ pub struct User {
     /// `admin`, `user`, `guest`, `service` or a custom role.
     #[serde(default)]
     pub role: Option<String>,
+    /// The players the user is limited to; empty for every player. An admin is never limited.
+    #[serde(default, deserialize_with = "de::string_list")]
+    pub player_filter: Vec<String>,
+}
+
+impl User {
+    pub fn is_admin(&self) -> bool {
+        self.role.as_deref() == Some("admin")
+    }
+
+    /// Whether Music Assistant limits the user to some players (`has_player_access`).
+    pub fn limited_to_some_players(&self) -> bool {
+        !self.is_admin() && !self.player_filter.is_empty()
+    }
 }
 
 /// A loaded provider instance (`ProviderInstance`), from `providers`.
@@ -125,6 +139,39 @@ pub struct ProviderConfig {
     /// Config entries by key, as sent (each an object with at least `value`).
     #[serde(default, deserialize_with = "de::nullable")]
     pub values: Map<String, Value>,
+    /// Who the instance serves; `None` is the whole home (a legacy config or an admin's).
+    #[serde(default, deserialize_with = "de::lenient")]
+    pub access: Option<ProviderAccess>,
+}
+
+/// Who a provider instance serves (`ProviderAccess`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ProviderAccess {
+    /// The user id of the member it belongs to; `None` when an admin manages it.
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// `private`, `selected`, `members` or `everyone`; Music Assistant reads anything else
+    /// as `private`.
+    #[serde(default, deserialize_with = "de::nullable")]
+    pub sharing: String,
+    #[serde(default, deserialize_with = "de::string_list")]
+    pub shared_users: Vec<String>,
+}
+
+impl ProviderAccess {
+    /// Whether `user` may see the instance, as Music Assistant's `access_allows` decides.
+    pub fn allows(&self, user: &User) -> bool {
+        if self.owner.as_deref() == Some(user.user_id.as_str()) {
+            return true;
+        }
+        match self.sharing.as_str() {
+            "everyone" => true,
+            "members" => user.role.as_deref() != Some("guest"),
+            "selected" => self.shared_users.contains(&user.user_id),
+            _ => false,
+        }
+    }
 }
 
 impl ProviderConfig {

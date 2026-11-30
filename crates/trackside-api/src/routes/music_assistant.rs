@@ -25,7 +25,7 @@ use crate::wire::admin::{
     AssistantRelays, AssistantServer, AssistantSource, AssistantTestServer, AssistantUser,
     LastError, MusicAssistant, MusicAssistantPatch, MusicAssistantProviders,
     MusicAssistantRegistration, MusicAssistantTest, MusicAssistantTestRequest,
-    OverviewMusicAssistant, Problem, RegistrationKey, RelayFailure, ServiceUser,
+    OverviewMusicAssistant, Problem, RegistrationKey, RelayFailure, ServiceUser, SpeakerFailure,
 };
 
 pub(super) fn admin_routes() -> Router<ApiState> {
@@ -72,6 +72,7 @@ pub fn status_body(status: &AssistantStatus) -> MusicAssistant {
                 token: source(status.token_source),
                 url: source(status.url_source),
             }),
+            speaker_failure: None,
             speakers: None,
             token_set: status.token_set,
             token_set_at: status.token_set_at.map(Time),
@@ -127,6 +128,11 @@ pub fn status_body(status: &AssistantStatus) -> MusicAssistant {
             token: source(status.token_source),
             url: source(status.url_source),
         }),
+        speaker_failure: status.speaker_failure.as_ref().map(|f| SpeakerFailure {
+            at: Time(f.at),
+            message: f.message.clone(),
+            speaker: f.speaker.clone(),
+        }),
         speakers: status.speakers,
         token_set: status.token_set,
         token_set_at: status.token_set_at.map(Time),
@@ -136,6 +142,7 @@ pub fn status_body(status: &AssistantStatus) -> MusicAssistant {
             display_name: u.display_name.clone(),
             role: u.role.clone(),
             username: u.username.clone(),
+            warning: u.warning.clone(),
         }),
     }
 }

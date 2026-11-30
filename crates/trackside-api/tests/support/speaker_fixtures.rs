@@ -670,6 +670,7 @@ fn admin() -> Result<Out, serde_json::Error> {
         relays_active: 1,
         relays_max: 4,
         relay_failure: None,
+        speaker_failure: None,
         server: Some(facts(65, "2.10.13")),
         services: Some(2),
         speakers: Some(5),
@@ -684,11 +685,32 @@ fn admin() -> Result<Out, serde_json::Error> {
             username: String::from("trackside"),
             display_name: Some(String::from("Trackside")),
             role: Some(String::from("admin")),
+            warning: None,
         }),
     };
     out.push((
         "admin/music-assistant.json",
         json(&build::music_assistant_body(&status))?,
+    ));
+    let mut limited = status.clone();
+    limited.user = Some(AssistantUser {
+        username: String::from("trackside"),
+        display_name: Some(String::from("Trackside")),
+        role: Some(String::from("user")),
+        warning: Some(String::from(
+            "Music Assistant limits trackside to some players, so speakers outside them refuse to play. Use a token of an admin, or of a user with no player restrictions.",
+        )),
+    });
+    limited.speaker_failure = Some(trackside_core::assistant::SpeakerFailure {
+        at: at(-60),
+        speaker: String::from("Kitchen"),
+        message: String::from(
+            "Music Assistant refused player_queues/play_media on Kitchen (error 22): trackside does not have access to player kitchen",
+        ),
+    });
+    out.push((
+        "admin/music-assistant-limited-user.json",
+        json(&build::music_assistant_body(&limited))?,
     ));
     out.push((
         "admin/music-assistant-unset.json",

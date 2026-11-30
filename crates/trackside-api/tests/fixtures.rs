@@ -2248,6 +2248,10 @@ fn fixtures_deserialize_into_their_wire_types() -> TestResult {
             back::<wire::catalog::CatalogServices>,
         ),
         (
+            "catalog-services-not-shared.json",
+            back::<wire::catalog::CatalogServices>,
+        ),
+        (
             "catalog-services-event.json",
             back::<wire::catalog::CatalogServicesEvent>,
         ),

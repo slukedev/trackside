@@ -59,8 +59,10 @@ impl Error {
 /// Why the client says goodbye (`client/goodbye`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GoodbyeReason {
-    /// Trackside is shutting down. Music Assistant keeps the player for a while.
+    /// The client is going away for good: aiosendspin removes the player at once.
     Shutdown,
+    /// The client will be back: Music Assistant keeps the player for 180 s. Also what Trackside
+    /// says when it shuts down, so a restart finds the player still there.
     Restart,
     /// The relay session ended. Music Assistant removes the connection at once.
     UserRequest,

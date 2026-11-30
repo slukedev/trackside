@@ -1876,6 +1876,13 @@ Before setup: `{"configured": false, "connection": {"state": "not_set_up"}, "ena
 - `lan_url`: where Music Assistant reaches Trackside, `source` `detected` (the first LAN address
   of `/server/urls`) or `configured`; `reachable` once Music Assistant reports Trackside's source
   as available; `warning` when the address is loopback while Music Assistant runs elsewhere.
+- `speaker_failure` `{"at", "message", "speaker"}`: the latest command Music Assistant refused
+  on any speaker, in its own words (`message` names the command, its error code and details;
+  `speaker` is the speaker's name), until that speaker takes a command again.
+- `user.warning`: set when Music Assistant limits the token's user to some players (a player
+  filter on a user that is not an admin), or has refused it a player (error 22): speakers
+  outside the filter refuse to play. Use a token of an admin, or of a user with no player
+  restrictions (fixture `admin/music-assistant-limited-user.json`, with a `speaker_failure`).
 - `relays`: phones streaming now (`active`) and at most (`max`). `last_failure` `{"at",
   "message", "stage"}` says why a phone's relay last stopped short of playing, until one plays:
   `stage` `connect` (Music Assistant's Sendspin server turned the relay player away), `join`
@@ -2489,7 +2496,10 @@ Assistant keeps the player.
 }
 ```
 
-- `kind`: `speaker`, `group`, `stereo_pair`, `phone` (a relay's speaker), `unknown`.
+- `kind`: `speaker`, `group`, `stereo_pair` (a stereo pair or another set of speakers that play
+  as one, Music Assistant's `multi_channel`), `phone` (a relay's speaker), `unknown`. Music
+  Assistant's displays, visualizers, lights, capture-only and remote-only clients are not
+  speakers and are not listed.
   `protocol`: `airplay`, `cast`, `sonos`, `dlna`, `snapcast`, `squeezelite`, `sendspin`,
   `home_assistant`, `relay`, `other`. `availability`: `available`, `unavailable`,
   `powered_off`. All open enums.
@@ -2555,7 +2565,11 @@ Every command answers **`202`** without waiting (fixture `speaker-command.json`)
 command, at the revision it is based on; show it at once. The outcome follows as SSE
 `speaker_command` to the sender (`done`, or `failed` with `error.code`: `command_failed`,
 `timed_out`, `speakers_unavailable`, `conflict`; fixture `speaker-command-event.json`). A failed
-`play` also carries `error.reason` where Music Assistant says why (below). Without
+command also carries `error.reason` where Music Assistant says why: any command
+`speaker_not_allowed` (Music Assistant does not let Trackside's user use this speaker, error
+22; the dashboard says what to change), `invalid_command` (the speaker refused it in its
+current state, error 12, such as shuffle on Music Assistant's always-on dynamic queue) or
+`queue_empty` (nothing queued, error 8), and a `play` the reasons below. Without
 either by `settle_by` (5 s; 15 s for `play` and `transfer`) re-read the speaker. Refusals before
 anything is sent are answered directly and never produce an event: `400`, `404`, `409`
 (`speaker_offline`, `powered_off`), `422 unsupported` (fixture `error-speaker-unsupported.json`),
@@ -2564,7 +2578,10 @@ anything is sent are answered directly and never produce an event: `400`, `404`,
 at most every 100 ms, and every coalesced command gets the same outcome.
 
 `play`: `{"items": [{"song_id"} | {"ref"}], "mode": "replace" | "next" | "add", "start_index",
-"position_ms", "shuffle"?, "repeat"?, "context"?, "radio"?, "hold"?, "takeover"?}`. 1 to 1000
+"position_ms", "shuffle"?, "repeat"?, "context"?, "radio"?, "hold"?, "takeover"?}`. `shuffle`
+goes with Music Assistant's `play_media` (and, except on a dynamic queue, is also set on the
+queue first for servers that do not take it there); `repeat` is set after the play starts.
+Either refused does not fail the play (a dynamic queue refuses both). 1 to 1000
 items, each exactly one of
 `song_id` (a library song the caller can see; it plays from Trackside's own source, so without a
 working registration it is `409 not_playable` with `details.song_id`) or `ref` (a catalog item,
@@ -2622,8 +2639,10 @@ names.
 item it already started loading (usually the next one), so re-read the queue on
 `speaker_queue` rather than assuming.
 
-`transfer` moves the queue, position, shuffle and repeat to `to` and stops this speaker unless
-`keep_playing_here`. `"to": "this_device"` moves it to the calling device's relay (section
+`transfer` moves the queue, position, shuffle and repeat to `to` (playing there when it plays
+here) and stops this speaker unless `keep_playing_here`: Music Assistant empties the queue it
+moves from, so Trackside then adds its items (up to 500) back here and starts the current one
+where it was. `"to": "this_device"` moves it to the calling device's relay (section
 22.2); the `202` then also carries `relay`. The `202` `speaker` is the target's expected state.
 Commands to a relay speaker whose session ended are `409`, `details.reason = "relay_ended"`.
 
@@ -2677,9 +2696,18 @@ Every enum and capability list is open; show a control only when its capability 
   to and remove from this service's library, of `album`, `artist`, `playlist`, `track`. Show a
   save control (the heart) only for an item whose kind is listed for its `service_id`.
 - `account.state`: `ok`, `signed_out` (sign in again in Music Assistant), `error`,
-  `unavailable`; `detail` is English for logs. Sign-in states come from Music Assistant's
-  provider configs, which only an admin token may read; with another token a service is `ok`
-  while it is available and `unavailable` otherwise.
+  `unavailable`, `not_shared` (fixture `catalog-services-not-shared.json`: set up in Music
+  Assistant but not shared with the user Trackside's token belongs to, so Music Assistant
+  hides it from Trackside; share it with that user in Music Assistant's settings for the
+  service); `detail` is English for logs (for `not_shared` it names how the service is
+  shared). Apps treat a state they do not know as not usable. Sign-in states come from Music
+  Assistant's provider configs, which only an admin token may read; with another token a
+  service is `ok` while it is available and `unavailable` otherwise.
+- Music Assistant lists only the instances that loaded and that the token's user may see, so
+  its provider configs add the rest: an enabled instance that did not load is listed with its
+  state (`signed_out`, `error` or `unavailable`) and no capabilities, and one the configs show
+  but the user may not see is `not_shared`. An instance another Music Assistant user owns is
+  never offered `library_edit`: Music Assistant does not write to another member's account.
 - `quality`: the best this instance delivers through Music Assistant (`lossless`, `high`,
   `standard`), absent when unknown. It is the instance's own setting where Music Assistant
   reports one to an admin token: Spotify is `lossless` only while its Soloist backend is set to
@@ -2729,8 +2757,9 @@ decode is `400`, `details.field = "ref"`.
   `account.state: ok`; unknown ids are ignored, a signed-out one is reported as `signed_out`.
   `limit` per kind and service, default 20, at most 50. `q` at most 200 characters; an empty
   `q` answers empty sections. No cursor: Music Assistant's searches are one-shot.
-- Each service is asked on its own (with its saved items in Music Assistant's library), at most
-  8 Music Assistant requests at once server-wide. The answer waits up to 5 s for the slowest:
+- Each service is asked on its own, without Music Assistant's library (whose items of other
+  services would take its places), at most 8 Music Assistant requests at once server-wide. The
+  answer waits up to 7.5 s for the slowest, just under Music Assistant's own 8 s a service:
   a service that has not answered is listed `timed_out` and `complete` is `false`; the others'
   results are returned. `services[].state`: `ok`, `timed_out`, `failed`, `signed_out`.
 - Sections not asked for are left out. Each is in Music Assistant's relevance order with the
@@ -2766,8 +2795,12 @@ Assistant is not `ok` it is `{"complete": true, "services": [], "state": "unavai
 | playlist | `{"playlist": CatalogPlaylist, "tracks": [CatalogTrack], "next_cursor"?}`; `limit` 1 to 500, default 100 | `catalog-playlist.json` |
 | radio | `{"radio": CatalogRadio}` | |
 
-A playlist's tracks are read from Music Assistant once and kept in memory for 5 minutes while
-the client pages through them (at most 32 lists and 50,000 tracks in all). `404` for an item
+A playlist's tracks are read from Music Assistant once, 500 at a time up to 20,000, and kept in
+memory for 5 minutes while the client pages through them (at most 32 lists and 50,000 tracks in
+all); `track_count` is the number read. An album reads up to 2,000 tracks the same way. An
+artist's top tracks are Music Assistant's top tracks of the artist (its artist tracks are empty
+for some services, Spotify among them), and its albums one listing of at most 100, as Music
+Assistant's usage policy caps a catalogue listing. `404` for an item
 the service no longer has; `409 conflict` `service_signed_out`; `400` with `details.field`
 `ref` or `cursor`.
 
@@ -2890,7 +2923,9 @@ stay in Tracks.
   item is in afterwards. Both are idempotent: saving a saved item or removing one that is not
   saved answers the same way.
 - `PUT` asks Music Assistant to add the item to its library (`music/library/add_item`), which
-  writes it to the service in the background. Music Assistant does not write to the service
+  writes it to the service in the background. `saved` is what Music Assistant then marks for
+  this service's mapping of the item, so it is `false` when Music Assistant did not write to
+  this account. Music Assistant does not write to the service
   when the service's library sync-back is off in its settings.
 - `DELETE` removes Music Assistant's library entry for the item when it is in that service's
   library. When the same entry also holds the item for another source (Music Assistant merges

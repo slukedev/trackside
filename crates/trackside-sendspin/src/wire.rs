@@ -101,11 +101,11 @@ pub(crate) fn client_time(now_us: i64) -> String {
     envelope("client/time", &json!({"client_transmitted": now_us}))
 }
 
-pub(crate) fn client_state(timing: PlayerTiming) -> String {
+pub(crate) fn client_state(timing: PlayerTiming, available: bool) -> String {
     envelope(
         "client/state",
         &json!({
-            "available": true,
+            "available": available,
             "player": {
                 "output_delay_ms": timing.output_delay_ms.min(5000),
                 "required_lead_time_ms": timing.required_lead_time_ms,
@@ -299,11 +299,14 @@ mod tests {
 
     #[test]
     fn state_carries_every_required_player_field() {
-        let state: Value = serde_json::from_str(&client_state(PlayerTiming {
-            output_delay_ms: 9000,
-            required_lead_time_ms: 1000,
-            min_buffer_ms: 300,
-        }))
+        let state: Value = serde_json::from_str(&client_state(
+            PlayerTiming {
+                output_delay_ms: 9000,
+                required_lead_time_ms: 1000,
+                min_buffer_ms: 300,
+            },
+            true,
+        ))
         .expect("json");
         assert_eq!(
             state["payload"],
